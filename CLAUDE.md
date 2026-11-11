@@ -55,6 +55,9 @@ commit" in Railway (Cmd+K) or `railway up`. Env vars live in Railway → Variabl
 - `/api/discord`: `/revenue` slash command (Ed25519 signature check, only
   `DISCORD_ALLOWED_USER_IDS`, ephemeral replies, deferred via `after()`).
   Register with `npm run discord:register`.
+- `/api/report?days=N[&universeIds=1,2]`: read-only JSON of the same numbers as the Discord
+  report (`revenueReportData()` in `lib/report.ts`). The Clover Discord bot (report-bot repo)
+  and the Telegram assistant read revenue from it.
 - `lib/report.ts`: builds the Discord embed; games come from the DB `AppState` games or
   `ROBLOX_UNIVERSE_IDS`.
 - `vercel-build` script runs `prisma db push` only if `DATABASE_URL` exists.

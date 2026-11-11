@@ -58,30 +58,24 @@ const robux = (n: number) => Math.round(n).toLocaleString("en-US");
 const usd = (n: number) => `$${Math.round(n * ROBUX_TO_USD).toLocaleString("en-US")}`;
 
 /**
- * Discord embed for the newest `period` days Roblox has reported (it runs about two days
+ * Revenue for the newest `period` days Roblox has reported (it runs about two days
  * behind) vs the `period` days before. Revenue is real sales plus Creator Rewards.
- * `latestDay` is that newest day, or "" when there is nothing to report.
+ * Shared by the Discord report and the read-only `/api/report` JSON.
  */
-export async function buildRevenueReport(period: number) {
-  const games = await reportGames();
-  if (!games.length) {
-    return {
-      latestDay: "",
-      embed: { title: "No games to report", description: "Add games with a Roblox link in the dashboard, or set ROBLOX_UNIVERSE_IDS.", color: 0x8b42ff },
-    };
-  }
+export async function revenueReportData(period: number, onlyUniverseIds?: string[]) {
+  const allGames = await reportGames();
+  // Optional filter (e.g. the Clover bot's games). Creator Rewards estimates still learn from every game.
+  const games = onlyUniverseIds?.length ? allGames.filter((g) => onlyUniverseIds.includes(g.universeId)) : allGames;
+  if (!games.length) return { status: "no-games" as const };
 
-  const [{ revenue, errors }, entries] = await Promise.all([revenueForGames(games.map((g) => g.universeId), HISTORY_DAYS), rewardEntries()]);
+  const [{ revenue, errors }, entries] = await Promise.all([revenueForGames(allGames.map((g) => g.universeId), HISTORY_DAYS), rewardEntries()]);
   const latestDay = Object.values(revenue).reduce((latest, series) => Object.keys(series).reduce((max, day) => (day > max ? day : max), latest), "");
-  if (!latestDay) {
-    const failed = Object.values(errors)[0];
-    return { latestDay: "", embed: { title: "No revenue data yet", description: failed ?? "Roblox has not reported any revenue for these games.", color: 0x8b42ff } };
-  }
+  if (!latestDay) return { status: "no-data" as const, error: Object.values(errors)[0] ?? null };
 
   const current = Array.from({ length: period }, (_, i) => shiftDay(latestDay, -i));
   const previous = Array.from({ length: period }, (_, i) => shiftDay(latestDay, -period - i));
-  const gameIds = games.map((g) => g.id);
-  const universeOf = new Map(games.map((g) => [g.id, g.universeId]));
+  const gameIds = allGames.map((g) => g.id);
+  const universeOf = new Map(allGames.map((g) => [g.id, g.universeId]));
   const salesOf = (gameId: string) => revenue[universeOf.get(gameId) ?? ""];
   const sum = (game: ReportGame, days: string[]) =>
     days.reduce(
@@ -110,6 +104,26 @@ export async function buildRevenueReport(period: number) {
   const anyEstimated = rows.some((r) => r.estimated);
   const totalBefore = rows.reduce((t, r) => t + r.before, 0);
   const change = totalBefore > 0 ? ((total - totalBefore) / totalBefore) * 100 : null;
+  const failed = games.filter((g) => errors[g.universeId]).map((g) => ({ name: g.name, error: errors[g.universeId] }));
+  return { status: "ok" as const, latestDay, current, previous, rows, total, totalSales, totalRewards, anyEstimated, totalBefore, change, failed };
+}
+
+/**
+ * Discord embed for the newest `period` days Roblox has reported vs the `period` days before.
+ * `latestDay` is that newest day, or "" when there is nothing to report.
+ */
+export async function buildRevenueReport(period: number) {
+  const data = await revenueReportData(period);
+  if (data.status === "no-games") {
+    return {
+      latestDay: "",
+      embed: { title: "No games to report", description: "Add games with a Roblox link in the dashboard, or set ROBLOX_UNIVERSE_IDS.", color: 0x8b42ff },
+    };
+  }
+  if (data.status === "no-data") {
+    return { latestDay: "", embed: { title: "No revenue data yet", description: data.error ?? "Roblox has not reported any revenue for these games.", color: 0x8b42ff } };
+  }
+  const { latestDay, current, previous, rows, total, totalSales, totalRewards, anyEstimated, change, failed } = data;
   const arrow = change == null ? "" : `${change >= 0 ? "▲" : "▼"} ${Math.abs(change).toFixed(0)}% vs ${period === 1 ? label(previous[0]) : `previous ${period} days`}`;
   const rewardsNote = (amount: number, estimated: boolean) => (amount > 0 ? ` · Creator Rewards ${estimated ? "~" : ""}${robux(amount)}` : "");
 
@@ -118,9 +132,8 @@ export async function buildRevenueReport(period: number) {
     value: `${robux(r.now)} Robux (${usd(r.now)})${total ? ` · ${Math.round((r.now / total) * 100)}%` : ""}\nSales ${robux(r.sales)}${rewardsNote(r.rewards, r.estimated)}`,
     inline: false,
   }));
-  const failed = games.filter((g) => errors[g.universeId]);
   if (failed.length) {
-    fields.push({ name: "Couldn't load", value: failed.map((g) => `${g.name}: ${errors[g.universeId]}`).join("\n").slice(0, 1000), inline: false });
+    fields.push({ name: "Couldn't load", value: failed.map((g) => `${g.name}: ${g.error}`).join("\n").slice(0, 1000), inline: false });
   }
 
   return {
