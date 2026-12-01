@@ -45,7 +45,8 @@ commit" in Railway (Cmd+K) or `railway up`. Env vars live in Railway → Variabl
 - `components/dashboard/analytics-view.tsx`, sidebar item under 72 Hours. ROI Calculator
   (studio metric, not financial ROI): ROI = ARPDAU ÷ PT (days) × 100; ratings Low <10,
   Moderate <25, Strong <50, Excellent <100, Exceptional 100+.
-- 2×2 layout: calculator/add-game panel, ROI/PT/WR chart, leaderboard (edit/delete),
+- 2×2 layout: leaderboard (Games Overview-style cards, yellow ROI pill, ⋮ edit/delete; thumbnail
+  from the dashboard game with the same name), ROI/PT/WR chart, calculator/add-game panel,
   efficiency breakdown. WR = share of games with ROI 25+ (Strong or better).
 - Records saved in localStorage and `AppState` key `gameops-dashboard-roi-games`.
 

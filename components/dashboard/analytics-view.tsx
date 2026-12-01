@@ -1,11 +1,12 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Edit3, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Edit3, MoreVertical, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { GameCard } from "@/lib/types";
 
 /**
  * Analytics page: the ROI Calculator and a record of games scored with it.
@@ -99,7 +100,7 @@ function saveRoiGames(games: RoiGame[]) {
   }).catch(() => undefined);
 }
 
-export function AnalyticsView() {
+export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCard[] }) {
   const [games, setGames] = useState<RoiGame[]>([]);
   const [arpdau, setArpdau] = useState(DEFAULT_ARPDAU);
   const [pt, setPt] = useState(DEFAULT_PT);
@@ -170,6 +171,12 @@ export function AnalyticsView() {
     });
   }, [chronological]);
 
+  const thumbnails = useMemo(() => {
+    const map = new Map<string, string>();
+    dashboardGames.forEach((game) => { if (game.thumbnail) map.set(game.title.trim().toLowerCase(), game.thumbnail); });
+    return map;
+  }, [dashboardGames]);
+
   const count = ranked.length;
   const averageRoi = count ? ranked.reduce((sum, game) => sum + game.roi, 0) / count : 0;
   const averagePt = count ? ranked.reduce((sum, game) => sum + game.pt, 0) / count : 0;
@@ -213,6 +220,7 @@ export function AnalyticsView() {
     setPt(trimNumber(game.pt));
     setName(game.name);
     setDate(game.date);
+    document.getElementById("roi-calculator")?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   function remove(game: RoiGame) {
@@ -229,59 +237,31 @@ export function AnalyticsView() {
       <div className="grid gap-3 xl:grid-cols-[1.05fr_.95fr]">
         <Card>
           <CardHeader>
-            <CardTitle>{editingId ? "Edit Game" : "ROI Calculator"}</CardTitle>
-            <span className="text-xs text-slate-500">ARPDAU ÷ PT × 100</span>
+            <CardTitle>Game Leaderboard</CardTitle>
+            <span className="text-xs text-slate-500">{count} game{count === 1 ? "" : "s"}</span>
           </CardHeader>
+          {/* Same cards as Games Overview: two rows show, the rest scroll. Padding keeps the hover lift from being cut off. */}
           <CardContent>
-            <form onSubmit={submit}>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block">
-                  <span className="mb-2 block text-xs font-medium text-slate-300">ARPDAU (Robux)</span>
-                  <input type="number" inputMode="decimal" min="0" step="any" value={arpdau} onChange={(event) => setArpdau(event.target.value)} className={inputClass} />
-                </label>
-                <label className="block">
-                  <span className="mb-2 block text-xs font-medium text-slate-300">PT (Days)</span>
-                  <input type="number" inputMode="decimal" min="0.01" step="any" value={pt} onChange={(event) => setPt(event.target.value)} className={inputClass} />
-                </label>
-              </div>
-
-              <div className="mt-4 rounded-md bg-white/[0.035] px-4 py-5 text-center ring-1 ring-white/[0.06]" aria-live="polite">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">ROI Score</div>
-                <div className="mt-2 text-5xl font-bold tabular-nums text-[#73f28f]" style={{ textShadow: "0 0 24px rgba(115,242,143,.35)" }}>
-                  {valid ? score.toFixed(2) : "—"}
-                </div>
-                <div className="mt-1 text-sm font-medium" style={{ color: rating?.color ?? "#94a3b8" }}>
-                  {rating ? rating.label : "Enter valid values"}
-                </div>
-                <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/[0.08]">
-                  <div
-                    className="h-full rounded-full bg-[#73f28f] transition-[width] duration-200"
-                    style={{ width: `${valid ? Math.min(score, 100) : 0}%`, boxShadow: "0 0 12px rgba(115,242,143,.6)" }}
+            {count === 0 ? (
+              <p className="grid min-h-[154px] place-items-center text-center text-sm text-slate-500">Add games to compare their production efficiency.</p>
+            ) : (
+              <div className="no-scrollbar -m-1 grid max-h-[328px] grid-cols-1 gap-3 overflow-y-auto p-1 sm:grid-cols-2 xl:grid-cols-3">
+                {ranked.map((game, index) => (
+                  <RoiGameCard
+                    key={game.id}
+                    game={game}
+                    roi={game.roi}
+                    rank={index + 1}
+                    thumbnail={thumbnails.get(game.name.trim().toLowerCase())}
+                    editing={editingId === game.id}
+                    onEdit={() => startEdit(game)}
+                    onDelete={() => remove(game)}
                   />
-                </div>
-                <p className="mt-3 text-xs text-slate-400">
-                  {valid ? `(${arpdau} ÷ ${pt}) × 100 = ${score.toFixed(2)}` : "ARPDAU ÷ PT × 100"}
-                </p>
+                ))}
               </div>
-
-              <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_150px]">
-                <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Game name (optional)" aria-label="Game name" className={inputClass} />
-                <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="Record date" className={inputClass} />
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button type="submit" disabled={!valid}>
-                  {editingId ? <Edit3 className="mr-2 h-4 w-4" /> : <Plus className="mr-2 h-4 w-4" />}
-                  {editingId ? "Save changes" : "Add to comparison"}
-                </Button>
-                <Button type="button" variant="panel" onClick={resetInputs}>
-                  {editingId ? <X className="mr-2 h-4 w-4" /> : <RotateCcw className="mr-2 h-4 w-4" />}
-                  {editingId ? "Cancel" : "Reset"}
-                </Button>
-              </div>
-            </form>
+            )}
           </CardContent>
         </Card>
-
         <Card className="flex flex-col">
           <CardHeader className="gap-3">
             <CardTitle>Game Analytics</CardTitle>
@@ -348,64 +328,61 @@ export function AnalyticsView() {
       </div>
 
       <div className="mt-3 grid gap-3 xl:grid-cols-[1.05fr_.95fr]">
-        <Card>
+        <Card id="roi-calculator">
           <CardHeader>
-            <CardTitle>Game Leaderboard</CardTitle>
-            <span className="text-xs text-slate-500">{count} game{count === 1 ? "" : "s"}</span>
+            <CardTitle>{editingId ? "Edit Game" : "ROI Calculator"}</CardTitle>
+            <span className="text-xs text-slate-500">ARPDAU ÷ PT × 100</span>
           </CardHeader>
           <CardContent>
-            {count === 0 ? (
-              <p className="py-6 text-center text-sm text-slate-500">Add games to compare their production efficiency.</p>
-            ) : (
-              <div className="no-scrollbar max-h-[360px] overflow-auto">
-                <table className="w-full min-w-[560px] text-sm">
-                  <thead>
-                    <tr className="text-left text-xs text-slate-500">
-                      <th className="pb-2 pr-2 font-medium">#</th>
-                      <th className="pb-2 pr-2 font-medium">Game</th>
-                      <th className="pb-2 pr-2 text-right font-medium">ARPDAU</th>
-                      <th className="pb-2 pr-2 text-right font-medium">PT</th>
-                      <th className="pb-2 pr-2 text-right font-medium">ROI</th>
-                      <th className="pb-2 pr-2 font-medium">Rating</th>
-                      <th className="pb-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ranked.map((game, index) => {
-                      const gameRating = roiRating(game.roi);
-                      return (
-                        <tr key={game.id} className={cn("border-t border-white/[0.06]", editingId === game.id && "bg-purple-500/10")}>
-                          <td className="py-2.5 pr-2 text-slate-400">{index + 1}</td>
-                          <td className="max-w-[180px] truncate py-2.5 pr-2 font-medium">
-                            {game.name}
-                            <div className="text-[11px] font-normal text-slate-500">{shortDate(game.date)}</div>
-                          </td>
-                          <td className="py-2.5 pr-2 text-right tabular-nums text-slate-300">{trimNumber(game.arpdau)}</td>
-                          <td className="py-2.5 pr-2 text-right tabular-nums text-slate-300">{trimNumber(game.pt)}d</td>
-                          <td className="py-2.5 pr-2 text-right font-semibold tabular-nums" style={{ color: gameRating.color }}>{game.roi.toFixed(2)}</td>
-                          <td className="py-2.5 pr-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-                              <span className="h-2 w-2 rounded-full" style={{ background: gameRating.color }} />
-                              {gameRating.short}
-                            </span>
-                          </td>
-                          <td className="py-2.5 text-right">
-                            <div className="inline-flex gap-1">
-                              <button type="button" aria-label={`Edit ${game.name}`} onClick={() => startEdit(game)} className="grid h-7 w-7 place-items-center rounded-md text-slate-400 hover:bg-white/5 hover:text-white">
-                                <Edit3 className="h-3.5 w-3.5" />
-                              </button>
-                              <button type="button" aria-label={`Delete ${game.name}`} onClick={() => remove(game)} className="grid h-7 w-7 place-items-center rounded-md text-slate-400 hover:bg-red-500/10 hover:text-red-300">
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+            <form onSubmit={submit}>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-300">ARPDAU (Robux)</span>
+                  <input type="number" inputMode="decimal" min="0" step="any" value={arpdau} onChange={(event) => setArpdau(event.target.value)} className={inputClass} />
+                </label>
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-300">PT (Days)</span>
+                  <input type="number" inputMode="decimal" min="0.01" step="any" value={pt} onChange={(event) => setPt(event.target.value)} className={inputClass} />
+                </label>
               </div>
-            )}
+
+              <div className="mt-4 rounded-md bg-white/[0.035] px-4 py-5 text-center ring-1 ring-white/[0.06]" aria-live="polite">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">ROI Score</div>
+                <div className="mt-2 text-5xl font-bold tabular-nums text-[#73f28f]" style={{ textShadow: "0 0 24px rgba(115,242,143,.35)" }}>
+                  {valid ? score.toFixed(2) : "—"}
+                </div>
+                <div className="mt-1 text-sm font-medium" style={{ color: rating?.color ?? "#94a3b8" }}>
+                  {rating ? rating.label : "Enter valid values"}
+                </div>
+                <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/[0.08]">
+                  <div
+                    className="h-full rounded-full bg-[#73f28f] transition-[width] duration-200"
+                    style={{ width: `${valid ? Math.min(score, 100) : 0}%`, boxShadow: "0 0 12px rgba(115,242,143,.6)" }}
+                  />
+                </div>
+                <p className="mt-3 text-xs text-slate-400">
+                  {valid ? `(${arpdau} ÷ ${pt}) × 100 = ${score.toFixed(2)}` : "ARPDAU ÷ PT × 100"}
+                </p>
+              </div>
+
+              <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_150px]">
+                <input value={name} onChange={(event) => setName(event.target.value)} list="roi-dashboard-games" placeholder="Game name (optional)" aria-label="Game name" className={inputClass} />
+                <datalist id="roi-dashboard-games">
+                  {dashboardGames.map((game) => <option key={game.id} value={game.title} />)}
+                </datalist>
+                <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="Record date" className={inputClass} />
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button type="submit" disabled={!valid}>
+                  {editingId ? <Edit3 className="mr-2 h-4 w-4" /> : <Plus className="mr-2 h-4 w-4" />}
+                  {editingId ? "Save changes" : "Add to comparison"}
+                </Button>
+                <Button type="button" variant="panel" onClick={resetInputs}>
+                  {editingId ? <X className="mr-2 h-4 w-4" /> : <RotateCcw className="mr-2 h-4 w-4" />}
+                  {editingId ? "Cancel" : "Reset"}
+                </Button>
+              </div>
+            </form>
           </CardContent>
         </Card>
 
@@ -458,5 +435,66 @@ export function AnalyticsView() {
         </Card>
       </div>
     </>
+  );
+}
+
+function RoiGameCard({ game, roi, rank, thumbnail, editing, onEdit, onDelete }: { game: RoiGame; roi: number; rank: number; thumbnail?: string; editing: boolean; onEdit: () => void; onDelete: () => void }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const rating = roiRating(roi);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [menuOpen]);
+
+  const rankStyle = rank === 1
+    ? "bg-yellow-400/90 text-yellow-950"
+    : rank === 2
+      ? "bg-slate-300/90 text-slate-900"
+      : rank === 3
+        ? "bg-orange-500/90 text-orange-950"
+        : "bg-black/55 text-white backdrop-blur";
+
+  return (
+    <div className={cn("group relative h-[154px] overflow-hidden rounded-md bg-[#100f25] ring-1 ring-white/10 transition hover:-translate-y-0.5 hover:ring-purple-400/70", editing && "ring-2 ring-purple-400")}>
+      {thumbnail ? (
+        <img src={thumbnail} alt="" className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105" />
+      ) : (
+        <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(circle_at_30%_20%,rgba(143,63,255,.35),transparent_60%),linear-gradient(135deg,#16123a,#0b0a1d)]">
+          <span className="text-4xl font-bold text-white/15">{game.name.slice(0, 2).toUpperCase()}</span>
+        </div>
+      )}
+      <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,.04)_0%,rgba(0,0,0,.2)_42%,rgba(0,0,0,.86)_100%)]" />
+      <span className={cn("absolute left-2 top-2 z-10 rounded-md px-2 py-1 text-xs font-extrabold shadow-lg", rankStyle)}>#{rank}</span>
+      <div ref={menuRef}>
+        <button type="button" aria-label={`Options for ${game.name}`} onClick={() => setMenuOpen((open) => !open)} className="absolute right-2 top-2 z-20 grid h-8 w-8 place-items-center rounded-md bg-black/45 text-white backdrop-blur transition hover:bg-black/70">
+          <MoreVertical className="h-4 w-4" />
+        </button>
+        {menuOpen ? (
+          <div className="absolute right-2 top-11 z-30 w-28 overflow-hidden rounded-md bg-[#111126] py-1 text-sm shadow-2xl ring-1 ring-white/10">
+            <button type="button" onClick={() => { setMenuOpen(false); onEdit(); }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-200 hover:bg-white/10">
+              <Edit3 className="h-3.5 w-3.5" /> Edit
+            </button>
+            <button type="button" onClick={() => { setMenuOpen(false); onDelete(); }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-red-300 hover:bg-red-500/10">
+              <Trash2 className="h-3.5 w-3.5" /> Delete
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 p-3">
+        <p className="truncate text-sm font-semibold drop-shadow">{game.name}</p>
+        <div className="mt-2 flex items-center justify-between gap-3 text-xs font-semibold">
+          <span className="truncate text-slate-200/90">{trimNumber(game.pt)}d PT</span>
+          <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#3d3410]/90 px-2.5 py-1 text-[#ffd84d] ring-1 ring-[#ffd84d]/25 backdrop-blur" title={rating.label}>
+            ROI <span className="font-extrabold tabular-nums">{roi.toFixed(2)}</span>
+          </span>
+        </div>
+      </div>
+    </div>
   );
 }

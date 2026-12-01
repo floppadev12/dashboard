@@ -1333,7 +1333,7 @@ export function Dashboard({ data }: { data: DashboardData }) {
           ) : activeView === "72 Hours" ? (
             <HourlyRobuxView games={games} />
           ) : activeView === "Analytics" ? (
-            <AnalyticsView />
+            <AnalyticsView dashboardGames={games} />
           ) : activeView.startsWith("month-") ? (
             <MonthlyReportView
               games={games}
