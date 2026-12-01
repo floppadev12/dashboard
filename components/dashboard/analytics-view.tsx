@@ -9,27 +9,30 @@ import { cn } from "@/lib/utils";
 import type { GameCard } from "@/lib/types";
 
 /**
- * Analytics page: the ROI Calculator and a record of games scored with it.
- * ROI score is a studio metric, not financial ROI: (ARPDAU ÷ PT in days) × 100.
+ * Analytics page. Two separate measures per game:
+ * - Production Score (PS) = ARPDAU (Robux) ÷ PT (production time, days) × 100. A studio metric for
+ *   how much a game earns per player relative to how long it took to make.
+ * - ROI (return on investment) = (earned − invested) ÷ invested × 100%. "Invested" is typed in per
+ *   game (USD); "earned" is the dashboard game's all-time earnings (same as the Revenue page).
+ * WR (win rate): a game wins when it reaches 1,000,000 visits within 60 days of its release date.
+ * Dashboard data (thumbnail, visits, earnings) comes from the dashboard game with the same name.
  * Records are saved to localStorage and, when the database is set up, to AppState via /api/state.
- *
- * WR (win rate): a game is a win when it reaches 1,000,000 visits within 60 days of its release
- * date (the record's date). Visits come from the dashboard game with the same name: its daily
- * visit snapshots, or its current visits while the 60 days are still running.
  */
 
-export const roiGamesStorageKey = "gameops-dashboard-roi-games";
+export const analyticsGamesStorageKey = "gameops-dashboard-analytics-games";
 
 const DEFAULT_ARPDAU = "0.4";
 const DEFAULT_PT = "7";
 export const WIN_VISITS = 1_000_000;
 export const WIN_DAYS = 60;
 
-export type RoiGame = {
+export type AnalyticsGame = {
   id: string;
   name: string;
   arpdau: number;
   pt: number;
+  /** Money put into the game in USD (building, ads, ...). Optional; needed for ROI. */
+  investment?: number;
   /** Release day (YYYY-MM-DD). Starts the 60-day win window and orders the charts. */
   date: string;
   createdAt: number;
@@ -41,11 +44,11 @@ export type VisitSnapshots = Record<string, Record<string, number>>;
 type WinStatus = "Win" | "Loss" | "Pending" | "No data";
 
 const ratings = [
-  { from: 100, label: "Exceptional Efficiency", short: "Exceptional", color: "#73f28f" },
-  { from: 50, label: "Excellent Efficiency", short: "Excellent", color: "#8f3fff" },
-  { from: 25, label: "Strong Efficiency", short: "Strong", color: "#4f8bff" },
-  { from: 10, label: "Moderate Efficiency", short: "Moderate", color: "#f9d67a" },
-  { from: -Infinity, label: "Low Efficiency", short: "Low", color: "#fb7185" }
+  { from: 100, label: "Exceptional", color: "#73f28f" },
+  { from: 50, label: "Excellent", color: "#8f3fff" },
+  { from: 25, label: "Strong", color: "#4f8bff" },
+  { from: 10, label: "Moderate", color: "#f9d67a" },
+  { from: -Infinity, label: "Low", color: "#fb7185" }
 ] as const;
 
 const statusColors: Record<WinStatus, string> = {
@@ -55,21 +58,25 @@ const statusColors: Record<WinStatus, string> = {
   "No data": "#5b5a75"
 };
 
-type GameMetric = "ROI" | "PT" | "WR";
-type MonthMetric = "Games" | "ROI" | "PT" | "WR";
-const gameMetrics: GameMetric[] = ["ROI", "PT", "WR"];
-const monthMetrics: MonthMetric[] = ["Games", "ROI", "PT", "WR"];
-const metricColors: Record<MonthMetric, string> = { Games: "#8f3fff", ROI: "#73f28f", PT: "#4f8bff", WR: "#f9d67a" };
+type GameMetric = "PS" | "PT" | "ROI" | "WR";
+type MonthMetric = "Games" | GameMetric;
+const gameMetrics: GameMetric[] = ["PS", "PT", "ROI", "WR"];
+const monthMetrics: MonthMetric[] = ["Games", "PS", "PT", "ROI", "WR"];
+const metricColors: Record<MonthMetric, string> = { Games: "#8f3fff", PS: "#73f28f", PT: "#4f8bff", ROI: "#22d3ee", WR: "#f9d67a" };
 const tooltipStyle = { background: "#101025", border: "1px solid rgba(255,255,255,.1)", borderRadius: 8 };
 const axisTick = { fill: "#85849c", fontSize: 12 };
 const inputClass = "h-10 w-full rounded-md border border-white/10 bg-white/[0.04] px-3 text-sm outline-none transition focus:border-purple-400";
 
-export function roiScore(arpdau: number, pt: number) {
+export function productionScore(arpdau: number, pt: number) {
   return Number.isFinite(arpdau) && Number.isFinite(pt) && pt > 0 && arpdau >= 0 ? (arpdau / pt) * 100 : NaN;
 }
 
-export function roiRating(score: number) {
+export function productionRating(score: number) {
   return ratings.find((rating) => score >= rating.from) ?? ratings[ratings.length - 1];
+}
+
+export function returnOnInvestment(earned: number | undefined, invested: number | undefined) {
+  return earned !== undefined && invested !== undefined && invested > 0 ? ((earned - invested) / invested) * 100 : null;
 }
 
 function todayKey() {
@@ -102,39 +109,54 @@ function formatVisits(value: number) {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Math.max(0, value));
 }
 
+function formatUsd(value: number) {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: Math.abs(value) >= 10_000 ? "compact" : "standard", maximumFractionDigits: Math.abs(value) >= 10_000 ? 1 : 0 }).format(value);
+}
+
+function formatRoi(value: number | null) {
+  if (value === null) return "—";
+  return `${value >= 0 ? "+" : ""}${Math.abs(value) >= 1000 ? Math.round(value).toLocaleString("en-US") : value.toFixed(0)}%`;
+}
+
+function roiColor(value: number | null) {
+  return value === null ? "#5b5a75" : value >= 0 ? "#73f28f" : "#fb7185";
+}
+
 function nameKey(name: string) {
   return name.trim().toLowerCase();
 }
 
-function normalizeRoiGames(value: unknown): RoiGame[] {
+function normalizeGames(value: unknown): AnalyticsGame[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!item || typeof item !== "object") return [];
-    const raw = item as Partial<RoiGame>;
+    const raw = item as Partial<AnalyticsGame>;
     const arpdau = Number(raw.arpdau);
     const pt = Number(raw.pt);
-    if (!Number.isFinite(roiScore(arpdau, pt))) return [];
+    if (!Number.isFinite(productionScore(arpdau, pt))) return [];
+    const investment = Number(raw.investment);
     return [{
       id: typeof raw.id === "string" ? raw.id : crypto.randomUUID(),
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Untitled Game",
       arpdau,
       pt,
+      investment: Number.isFinite(investment) && investment > 0 ? investment : undefined,
       date: typeof raw.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : todayKey(),
       createdAt: Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : Date.now()
     }];
   });
 }
 
-function saveRoiGames(games: RoiGame[]) {
+function saveGames(games: AnalyticsGame[]) {
   try {
-    window.localStorage.setItem(roiGamesStorageKey, JSON.stringify(games));
+    window.localStorage.setItem(analyticsGamesStorageKey, JSON.stringify(games));
   } catch {
     // Browser storage unavailable; the database copy is still saved.
   }
   void fetch("/api/state", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ [roiGamesStorageKey]: games })
+    body: JSON.stringify({ [analyticsGamesStorageKey]: games })
   }).catch(() => undefined);
 }
 
@@ -143,7 +165,7 @@ function saveRoiGames(games: RoiGame[]) {
  * now while the window is still open). Loss once the window has closed without that. With no
  * snapshots inside the window, current visits decide once the window has closed.
  */
-function winStatus(game: RoiGame, linked: GameCard | undefined, snapshots: VisitSnapshots, today: string): { status: WinStatus; visits: number } {
+function winStatus(game: AnalyticsGame, linked: GameCard | undefined, snapshots: VisitSnapshots, today: string): { status: WinStatus; visits: number } {
   if (!linked) return { status: "No data", visits: 0 };
   const deadline = addDays(game.date, WIN_DAYS);
   const windowDays = Object.keys(snapshots).filter((day) => day >= game.date && day <= deadline && snapshots[day]?.[linked.id] !== undefined);
@@ -159,21 +181,35 @@ function winRateOf(statuses: WinStatus[]) {
   return decided.length ? (decided.filter((status) => status === "Win").length / decided.length) * 100 : null;
 }
 
-export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { dashboardGames?: GameCard[]; visitSnapshots?: VisitSnapshots }) {
-  const [games, setGames] = useState<RoiGame[]>([]);
+/** Combined ROI of a group: total earned vs total invested, over games that have both. */
+function groupRoi(games: Array<{ earned?: number; investment?: number }>) {
+  const counted = games.filter((game) => game.earned !== undefined && game.investment !== undefined && game.investment > 0);
+  const invested = counted.reduce((sum, game) => sum + (game.investment ?? 0), 0);
+  const earned = counted.reduce((sum, game) => sum + (game.earned ?? 0), 0);
+  return returnOnInvestment(counted.length ? earned : undefined, invested || undefined);
+}
+
+export function AnalyticsView({ dashboardGames = [], visitSnapshots = {}, earningsByGameId = {} }: {
+  dashboardGames?: GameCard[];
+  visitSnapshots?: VisitSnapshots;
+  /** All-time earnings in USD per dashboard game id (sales + Creator Rewards). */
+  earningsByGameId?: Record<string, number>;
+}) {
+  const [games, setGames] = useState<AnalyticsGame[]>([]);
   const [arpdau, setArpdau] = useState(DEFAULT_ARPDAU);
   const [pt, setPt] = useState(DEFAULT_PT);
+  const [investment, setInvestment] = useState("");
   const [name, setName] = useState("");
   const [date, setDate] = useState(todayKey);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [rowMetric, setRowMetric] = useState<GameMetric>("ROI");
-  const [trendMetric, setTrendMetric] = useState<GameMetric>("ROI");
+  const [rowMetric, setRowMetric] = useState<GameMetric>("PS");
+  const [trendMetric, setTrendMetric] = useState<GameMetric>("PS");
   const [monthMetric, setMonthMetric] = useState<MonthMetric>("Games");
 
   useEffect(() => {
     let cancelled = false;
     try {
-      setGames(normalizeRoiGames(JSON.parse(window.localStorage.getItem(roiGamesStorageKey) ?? "[]")));
+      setGames(normalizeGames(JSON.parse(window.localStorage.getItem(analyticsGamesStorageKey) ?? "[]")));
     } catch {
       // ignore broken local copy
     }
@@ -182,11 +218,11 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
         const response = await fetch("/api/state", { cache: "no-store" });
         if (!response.ok) return;
         const state = (await response.json()) as Record<string, unknown>;
-        if (cancelled || !(roiGamesStorageKey in state)) return;
-        const remote = normalizeRoiGames(state[roiGamesStorageKey]);
+        if (cancelled || !(analyticsGamesStorageKey in state)) return;
+        const remote = normalizeGames(state[analyticsGamesStorageKey]);
         setGames(remote);
         try {
-          window.localStorage.setItem(roiGamesStorageKey, JSON.stringify(remote));
+          window.localStorage.setItem(analyticsGamesStorageKey, JSON.stringify(remote));
         } catch {
           // ignore
         }
@@ -197,16 +233,10 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
     return () => { cancelled = true; };
   }, []);
 
-  function commit(next: RoiGame[]) {
+  function commit(next: AnalyticsGame[]) {
     setGames(next);
-    saveRoiGames(next);
+    saveGames(next);
   }
-
-  const arpdauValue = arpdau.trim() === "" ? NaN : Number(arpdau);
-  const ptValue = pt.trim() === "" ? NaN : Number(pt);
-  const score = roiScore(arpdauValue, ptValue);
-  const valid = Number.isFinite(score);
-  const rating = valid ? roiRating(score) : null;
 
   const linkedGames = useMemo(() => {
     const map = new Map<string, GameCard>();
@@ -214,15 +244,34 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
     return map;
   }, [dashboardGames]);
 
+  const arpdauValue = arpdau.trim() === "" ? NaN : Number(arpdau);
+  const ptValue = pt.trim() === "" ? NaN : Number(pt);
+  const investmentValue = investment.trim() === "" ? undefined : Number(investment);
+  const investmentValid = investmentValue === undefined || (Number.isFinite(investmentValue) && investmentValue >= 0);
+  const score = productionScore(arpdauValue, ptValue);
+  const valid = Number.isFinite(score) && investmentValid;
+  const rating = Number.isFinite(score) ? productionRating(score) : null;
+  const formLinked = linkedGames.get(nameKey(name));
+  const formEarned = formLinked ? earningsByGameId[formLinked.id] : undefined;
+  const formRoi = returnOnInvestment(formEarned, investmentValue);
+
   const ranked = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     return games
       .map((game) => {
         const linked = linkedGames.get(nameKey(game.name));
-        return { ...game, roi: roiScore(game.arpdau, game.pt), thumbnail: linked?.thumbnail || undefined, ...winStatus(game, linked, visitSnapshots, today) };
+        const earned = linked ? earningsByGameId[linked.id] : undefined;
+        return {
+          ...game,
+          ps: productionScore(game.arpdau, game.pt),
+          earned,
+          roi: returnOnInvestment(earned, game.investment),
+          thumbnail: linked?.thumbnail || undefined,
+          ...winStatus(game, linked, visitSnapshots, today)
+        };
       })
-      .sort((a, b) => b.roi - a.roi || a.createdAt - b.createdAt);
-  }, [games, linkedGames, visitSnapshots]);
+      .sort((a, b) => b.ps - a.ps || a.createdAt - b.createdAt);
+  }, [games, linkedGames, visitSnapshots, earningsByGameId]);
   type Ranked = (typeof ranked)[number];
 
   const chronological = useMemo(() => [...ranked].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt), [ranked]);
@@ -232,7 +281,14 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
     return chronological.map((game) => {
       seen.push(game.status);
       const wr = winRateOf(seen);
-      return { label: shortDate(game.date), name: game.name, ROI: Number(game.roi.toFixed(2)), PT: game.pt, WR: wr === null ? null : Number(wr.toFixed(1)) };
+      return {
+        label: shortDate(game.date),
+        name: game.name,
+        PS: Number(game.ps.toFixed(2)),
+        PT: game.pt,
+        ROI: game.roi === null ? null : Math.round(game.roi),
+        WR: wr === null ? null : Number(wr.toFixed(1))
+      };
     });
   }, [chronological]);
 
@@ -250,39 +306,52 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
     return months.slice(-12).map((key) => {
       const inMonth = chronological.filter((game) => game.date.startsWith(key));
       const wr = winRateOf(inMonth.map((game) => game.status));
+      const roi = groupRoi(inMonth);
       return {
         key,
         label: monthLabel(key),
         Games: inMonth.length,
-        ROI: inMonth.length ? Number((inMonth.reduce((sum, game) => sum + game.roi, 0) / inMonth.length).toFixed(2)) : 0,
+        PS: inMonth.length ? Number((inMonth.reduce((sum, game) => sum + game.ps, 0) / inMonth.length).toFixed(2)) : 0,
         PT: inMonth.length ? Number((inMonth.reduce((sum, game) => sum + game.pt, 0) / inMonth.length).toFixed(1)) : 0,
+        ROI: roi === null ? null : Math.round(roi),
         WR: wr === null ? null : Number(wr.toFixed(1))
       };
     });
   }, [chronological]);
 
   const count = ranked.length;
-  const averageRoi = count ? ranked.reduce((sum, game) => sum + game.roi, 0) / count : 0;
+  const averagePs = count ? ranked.reduce((sum, game) => sum + game.ps, 0) / count : 0;
   const averagePt = count ? ranked.reduce((sum, game) => sum + game.pt, 0) / count : 0;
+  const totalRoi = groupRoi(ranked);
   const winRate = winRateOf(ranked.map((game) => game.status));
   const winRateLabel = winRate === null ? "—" : `${winRate.toFixed(0)}%`;
   const breakdown = [...ratings].reverse().map((item) => ({
     ...item,
-    value: ranked.filter((game) => roiRating(game.roi).label === item.label).length
+    value: ranked.filter((game) => productionRating(game.ps).label === item.label).length
   }));
 
   const rows = useMemo(() => {
     const list = [...ranked];
-    if (rowMetric === "PT") list.sort((a, b) => a.pt - b.pt || b.roi - a.roi);
-    if (rowMetric === "WR") list.sort((a, b) => b.visits - a.visits || b.roi - a.roi);
+    if (rowMetric === "PT") list.sort((a, b) => a.pt - b.pt || b.ps - a.ps);
+    if (rowMetric === "ROI") list.sort((a, b) => (b.roi ?? -Infinity) - (a.roi ?? -Infinity) || b.ps - a.ps);
+    if (rowMetric === "WR") list.sort((a, b) => b.visits - a.visits || b.ps - a.ps);
     return list;
   }, [ranked, rowMetric]);
-  const maxRoi = Math.max(1, ...ranked.map((game) => game.roi));
+  const maxPs = Math.max(1, ...ranked.map((game) => game.ps));
   const maxPt = Math.max(1, ...ranked.map((game) => game.pt));
+  const maxRoi = Math.max(1, ...ranked.map((game) => Math.abs(game.roi ?? 0)));
 
   function rowBar(game: Ranked) {
-    if (rowMetric === "ROI") return { width: game.roi / maxRoi, color: roiRating(game.roi).color, value: game.roi.toFixed(2), sub: roiRating(game.roi).short };
+    if (rowMetric === "PS") return { width: game.ps / maxPs, color: productionRating(game.ps).color, value: game.ps.toFixed(2), sub: productionRating(game.ps).label };
     if (rowMetric === "PT") return { width: game.pt / maxPt, color: "#4f8bff", value: `${trimNumber(game.pt)}d`, sub: "production time" };
+    if (rowMetric === "ROI") {
+      const sub = game.earned === undefined
+        ? "no dashboard game with this name"
+        : game.investment === undefined
+          ? `${formatUsd(game.earned)} earned · no investment set`
+          : `${formatUsd(game.earned)} earned / ${formatUsd(game.investment)} invested`;
+      return { width: game.roi === null ? 0 : Math.abs(game.roi) / maxRoi, color: roiColor(game.roi), value: formatRoi(game.roi), sub };
+    }
     return {
       width: Math.min(1, game.visits / WIN_VISITS),
       color: statusColors[game.status],
@@ -294,6 +363,7 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
   function resetInputs() {
     setArpdau(DEFAULT_ARPDAU);
     setPt(DEFAULT_PT);
+    setInvestment("");
     setName("");
     setDate(todayKey());
     setEditingId(null);
@@ -302,9 +372,10 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!valid) return;
+    const invested = investmentValue && investmentValue > 0 ? investmentValue : undefined;
     if (editingId) {
       commit(games.map((game) => game.id === editingId
-        ? { ...game, name: name.trim() || game.name, arpdau: arpdauValue, pt: ptValue, date: date || game.date }
+        ? { ...game, name: name.trim() || game.name, arpdau: arpdauValue, pt: ptValue, investment: invested, date: date || game.date }
         : game));
     } else {
       commit([...games, {
@@ -312,6 +383,7 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
         name: name.trim() || `Game ${games.length + 1}`,
         arpdau: arpdauValue,
         pt: ptValue,
+        investment: invested,
         date: date || todayKey(),
         createdAt: Date.now()
       }]);
@@ -319,30 +391,41 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
     resetInputs();
   }
 
-  function startEdit(game: RoiGame) {
+  function startEdit(game: AnalyticsGame) {
     setEditingId(game.id);
     setArpdau(trimNumber(game.arpdau));
     setPt(trimNumber(game.pt));
+    setInvestment(game.investment ? trimNumber(game.investment) : "");
     setName(game.name);
     setDate(game.date);
-    document.getElementById("roi-calculator")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    document.getElementById("analytics-add-game")?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  function remove(game: RoiGame) {
+  function remove(game: AnalyticsGame) {
     if (!window.confirm(`Remove ${game.name} from the leaderboard?`)) return;
     commit(games.filter((item) => item.id !== game.id));
     if (editingId === game.id) resetInputs();
   }
 
-  const summary = (metric: GameMetric) => metric === "ROI"
-    ? { value: count ? averageRoi.toFixed(2) : "—", label: "avg ROI" }
+  const summary = (metric: GameMetric) => metric === "PS"
+    ? { value: count ? averagePs.toFixed(2) : "—", label: "avg PS" }
     : metric === "PT"
       ? { value: count ? `${Number(averagePt.toFixed(1))}d` : "—", label: "avg PT" }
-      : { value: winRateLabel, label: "win rate" };
+      : metric === "ROI"
+        ? { value: formatRoi(totalRoi), label: "total ROI" }
+        : { value: winRateLabel, label: "win rate" };
+  const formatMetric = (metric: MonthMetric, value: number) => metric === "PT"
+    ? `${value}d`
+    : metric === "WR"
+      ? `${value}%`
+      : metric === "ROI"
+        ? formatRoi(value)
+        : metric === "PS"
+          ? Number(value).toFixed(2)
+          : `${value} game${Number(value) === 1 ? "" : "s"}`;
   const latestMonth = monthData[monthData.length - 1];
-  const monthValue = latestMonth
-    ? monthMetric === "Games" ? String(latestMonth.Games) : monthMetric === "ROI" ? latestMonth.ROI.toFixed(2) : monthMetric === "PT" ? `${latestMonth.PT}d` : latestMonth.WR === null ? "—" : `${latestMonth.WR}%`
-    : "—";
+  const latestMonthValue = latestMonth?.[monthMetric];
+  const monthValue = latestMonthValue === null || latestMonthValue === undefined ? "—" : formatMetric(monthMetric, latestMonthValue);
 
   return (
     <>
@@ -350,18 +433,19 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
         <Card>
           <CardHeader>
             <CardTitle>Game Leaderboard</CardTitle>
-            <span className="text-xs text-slate-500">{count} game{count === 1 ? "" : "s"}</span>
+            <span className="text-xs text-slate-500">{count} game{count === 1 ? "" : "s"} · by Production Score</span>
           </CardHeader>
           {/* Same cards as Games Overview: two rows show, the rest scroll. Padding keeps the hover lift from being cut off. */}
           <CardContent>
             {count === 0 ? (
-              <p className="grid min-h-[154px] place-items-center text-center text-sm text-slate-500">Add games to compare their production efficiency.</p>
+              <p className="grid min-h-[154px] place-items-center text-center text-sm text-slate-500">Add games to compare them.</p>
             ) : (
               <div className="no-scrollbar -m-1 grid max-h-[328px] grid-cols-1 gap-3 overflow-y-auto p-1 sm:grid-cols-2 xl:grid-cols-3">
                 {ranked.map((game, index) => (
-                  <RoiGameCard
+                  <GameScoreCard
                     key={game.id}
                     game={game}
+                    ps={game.ps}
                     roi={game.roi}
                     rank={index + 1}
                     thumbnail={game.thumbnail}
@@ -386,7 +470,7 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
           </CardHeader>
           <CardContent>
             {count === 0 ? (
-              <p className="grid min-h-[154px] place-items-center text-center text-sm text-slate-500">Add games to see ROI, PT and WR for each game.</p>
+              <p className="grid min-h-[154px] place-items-center text-center text-sm text-slate-500">Add games to see PS, PT, ROI and WR for each game.</p>
             ) : (
               <div className="no-scrollbar max-h-[328px] space-y-2 overflow-y-auto">
                 {rows.map((game, index) => {
@@ -398,7 +482,7 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
                       <div className="min-w-0">
                         <div className="flex items-baseline justify-between gap-2">
                           <p className="truncate text-sm font-medium">{game.name}</p>
-                          <span className="shrink-0 truncate text-[11px] text-slate-500">{bar.sub}</span>
+                          <span className="min-w-0 truncate text-[11px] text-slate-500">{bar.sub}</span>
                         </div>
                         <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
                           <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${Math.max(2, bar.width * 100)}%`, background: bar.color, boxShadow: `0 0 8px ${bar.color}80` }} />
@@ -419,14 +503,14 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
           title="Performance Over Time"
           controls={<MetricSwitch options={gameMetrics} value={trendMetric} onChange={setTrendMetric} />}
           headerValue={<HeaderValue {...summary(trendMetric)} />}
-          empty={count === 0 ? "Add games to see how ROI, PT and WR change over time." : null}
+          empty={count === 0 ? "Add games to see how PS, PT, ROI and WR change over time." : null}
           data={trendData}
           dataKey={trendMetric}
           color={metricColors[trendMetric]}
           id="trend"
-          format={(value) => trendMetric === "PT" ? `${value}d` : trendMetric === "WR" ? `${value}%` : Number(value).toFixed(2)}
+          format={(value) => formatMetric(trendMetric, value)}
           tooltipLabel={(payload) => `${payload?.name ?? ""} · ${payload?.label ?? ""}`}
-          percent={trendMetric === "WR"}
+          domain={trendMetric === "WR" ? [0, 100] : trendMetric === "ROI" ? ["auto", "auto"] : [0, "auto"]}
         />
         <AreaPanel
           title="Monthly Report"
@@ -437,21 +521,21 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
           dataKey={monthMetric}
           color={metricColors[monthMetric]}
           id="month"
-          format={(value) => monthMetric === "PT" ? `${value}d` : monthMetric === "WR" ? `${value}%` : monthMetric === "ROI" ? Number(value).toFixed(2) : `${value} game${Number(value) === 1 ? "" : "s"}`}
+          format={(value) => formatMetric(monthMetric, value)}
           tooltipLabel={(payload) => payload?.key ? monthLabel(String(payload.key), true) : ""}
-          percent={monthMetric === "WR"}
+          domain={monthMetric === "WR" ? [0, 100] : monthMetric === "ROI" ? ["auto", "auto"] : [0, "auto"]}
         />
       </div>
 
       <div className="mt-3 grid gap-3 xl:grid-cols-[1.05fr_.95fr]">
-        <Card id="roi-calculator">
+        <Card id="analytics-add-game">
           <CardHeader>
-            <CardTitle>{editingId ? "Edit Game" : "ROI Calculator"}</CardTitle>
-            <span className="text-xs text-slate-500">ARPDAU ÷ PT × 100</span>
+            <CardTitle>{editingId ? "Edit Game" : "Add Game"}</CardTitle>
+            <span className="text-xs text-slate-500">Production Score + ROI</span>
           </CardHeader>
           <CardContent>
             <form onSubmit={submit}>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 <label className="block">
                   <span className="mb-2 block text-xs font-medium text-slate-300">ARPDAU (Robux)</span>
                   <input type="number" inputMode="decimal" min="0" step="any" value={arpdau} onChange={(event) => setArpdau(event.target.value)} className={inputClass} />
@@ -460,30 +544,47 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
                   <span className="mb-2 block text-xs font-medium text-slate-300">PT (Days)</span>
                   <input type="number" inputMode="decimal" min="0.01" step="any" value={pt} onChange={(event) => setPt(event.target.value)} className={inputClass} />
                 </label>
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-300">Invested (USD)</span>
+                  <input type="number" inputMode="decimal" min="0" step="any" value={investment} onChange={(event) => setInvestment(event.target.value)} placeholder="Optional" className={inputClass} />
+                </label>
               </div>
 
-              <div className="mt-4 rounded-md bg-white/[0.035] px-4 py-5 text-center ring-1 ring-white/[0.06]" aria-live="polite">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">ROI Score</div>
-                <div className="mt-2 text-5xl font-bold tabular-nums text-[#73f28f]" style={{ textShadow: "0 0 24px rgba(115,242,143,.35)" }}>
-                  {valid ? score.toFixed(2) : "—"}
+              <div className="mt-4 grid gap-3 sm:grid-cols-[1.4fr_1fr]">
+                <div className="rounded-md bg-white/[0.035] px-4 py-5 text-center ring-1 ring-white/[0.06]" aria-live="polite">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Production Score</div>
+                  <div className="mt-2 text-5xl font-bold tabular-nums text-[#73f28f]" style={{ textShadow: "0 0 24px rgba(115,242,143,.35)" }}>
+                    {Number.isFinite(score) ? score.toFixed(2) : "—"}
+                  </div>
+                  <div className="mt-1 text-sm font-medium" style={{ color: rating?.color ?? "#94a3b8" }}>
+                    {rating ? `${rating.label} production` : "Enter valid values"}
+                  </div>
+                  <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className="h-full rounded-full bg-[#73f28f] transition-[width] duration-200"
+                      style={{ width: `${Number.isFinite(score) ? Math.min(score, 100) : 0}%`, boxShadow: "0 0 12px rgba(115,242,143,.6)" }}
+                    />
+                  </div>
+                  <p className="mt-3 text-xs text-slate-400">
+                    {Number.isFinite(score) ? `(${arpdau} ÷ ${pt}) × 100 = ${score.toFixed(2)}` : "ARPDAU ÷ PT × 100"}
+                  </p>
                 </div>
-                <div className="mt-1 text-sm font-medium" style={{ color: rating?.color ?? "#94a3b8" }}>
-                  {rating ? rating.label : "Enter valid values"}
+                <div className="flex flex-col justify-center rounded-md bg-white/[0.035] px-4 py-5 text-center ring-1 ring-white/[0.06]">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">ROI</div>
+                  <div className="mt-2 text-4xl font-bold tabular-nums" style={{ color: roiColor(formRoi) }}>{formatRoi(formRoi)}</div>
+                  <p className="mt-3 text-xs text-slate-400">
+                    {!formLinked
+                      ? "Use the name of a dashboard game to pull its earnings."
+                      : investmentValue === undefined || investmentValue <= 0
+                        ? `${formatUsd(formEarned ?? 0)} earned. Enter what you invested.`
+                        : `(${formatUsd(formEarned ?? 0)} − ${formatUsd(investmentValue)}) ÷ ${formatUsd(investmentValue)}`}
+                  </p>
                 </div>
-                <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/[0.08]">
-                  <div
-                    className="h-full rounded-full bg-[#73f28f] transition-[width] duration-200"
-                    style={{ width: `${valid ? Math.min(score, 100) : 0}%`, boxShadow: "0 0 12px rgba(115,242,143,.6)" }}
-                  />
-                </div>
-                <p className="mt-3 text-xs text-slate-400">
-                  {valid ? `(${arpdau} ÷ ${pt}) × 100 = ${score.toFixed(2)}` : "ARPDAU ÷ PT × 100"}
-                </p>
               </div>
 
               <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_150px]">
-                <input value={name} onChange={(event) => setName(event.target.value)} list="roi-dashboard-games" placeholder="Game name (optional)" aria-label="Game name" className={inputClass} />
-                <datalist id="roi-dashboard-games">
+                <input value={name} onChange={(event) => setName(event.target.value)} list="analytics-dashboard-games" placeholder="Game name (optional)" aria-label="Game name" className={inputClass} />
+                <datalist id="analytics-dashboard-games">
                   {dashboardGames.map((game) => <option key={game.id} value={game.title} />)}
                 </datalist>
                 <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="Release date" title="Release date" className={inputClass} />
@@ -504,19 +605,19 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
 
         <Card>
           <CardHeader>
-            <CardTitle>Efficiency Breakdown</CardTitle>
+            <CardTitle>Production Breakdown</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
-                ["Games", String(count)],
-                ["Avg ROI", count ? averageRoi.toFixed(2) : "—"],
+                ["Avg PS", count ? averagePs.toFixed(2) : "—"],
                 ["Avg PT", count ? `${Number(averagePt.toFixed(1))}d` : "—"],
+                ["ROI", formatRoi(totalRoi)],
                 ["WR", winRateLabel]
               ].map(([label, value]) => (
                 <div key={label} className="rounded-md bg-white/[0.035] p-3">
                   <div className="text-xs text-slate-400">{label}</div>
-                  <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>
+                  <div className="mt-1 text-lg font-semibold tabular-nums" style={label === "ROI" ? { color: roiColor(totalRoi) } : undefined}>{value}</div>
                 </div>
               ))}
             </div>
@@ -540,15 +641,16 @@ export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { da
                 {breakdown.map((item) => (
                   <div key={item.label} className="grid grid-cols-[10px_1fr_24px] items-center gap-2">
                     <span className="h-2.5 w-2.5 rounded-full" style={{ background: item.color }} />
-                    <span className="truncate text-slate-300">{item.short}</span>
+                    <span className="truncate text-slate-300">{item.label}</span>
                     <span className="text-right tabular-nums">{item.value}</span>
                   </div>
                 ))}
               </div>
             </div>
-            <p className="mt-2 text-xs text-slate-500">
-              WR: a game wins when it reaches 1M visits within {WIN_DAYS} days of its release date. Visits come from the dashboard game with the same name; games still inside the {WIN_DAYS} days don&apos;t count yet.
-            </p>
+            <div className="mt-2 space-y-1 text-xs text-slate-500">
+              <p>PS (Production Score) = ARPDAU ÷ PT × 100. ROI = (earned − invested) ÷ invested, using all-time earnings.</p>
+              <p>WR: a game wins when it reaches 1M visits within {WIN_DAYS} days of its release date. Games still inside the {WIN_DAYS} days don&apos;t count yet.</p>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -564,7 +666,7 @@ function MetricSwitch<T extends string>({ options, value, onChange }: { options:
           key={item}
           type="button"
           onClick={() => onChange(item)}
-          className={cn("h-6 rounded px-2.5 text-xs font-semibold text-slate-400 transition hover:text-white", value === item && "bg-[#24105c] text-white ring-1 ring-purple-500/40")}
+          className={cn("h-6 rounded px-2 text-xs font-semibold text-slate-400 transition hover:text-white", value === item && "bg-[#24105c] text-white ring-1 ring-purple-500/40")}
         >
           {item}
         </button>
@@ -583,7 +685,7 @@ function HeaderValue({ value, label }: { value: string; label: string }) {
 }
 
 /** Same look as the Overview page's trend cards (Current Players / Revenue Over Time). */
-function AreaPanel({ title, controls, headerValue, empty, data, dataKey, color, id, format, tooltipLabel, percent }: {
+function AreaPanel({ title, controls, headerValue, empty, data, dataKey, color, id, format, tooltipLabel, domain }: {
   title: string;
   controls: ReactNode;
   headerValue: ReactNode;
@@ -594,7 +696,7 @@ function AreaPanel({ title, controls, headerValue, empty, data, dataKey, color, 
   id: string;
   format: (value: number) => string;
   tooltipLabel: (payload: Record<string, unknown> | undefined) => string;
-  percent: boolean;
+  domain: [number | "auto", number | "auto"];
 }) {
   return (
     <Card>
@@ -620,7 +722,7 @@ function AreaPanel({ title, controls, headerValue, empty, data, dataKey, color, 
                 </defs>
                 <CartesianGrid vertical horizontal={false} stroke="rgba(255,255,255,0.16)" strokeDasharray="3 5" />
                 <XAxis dataKey="label" tickLine={false} axisLine={false} tick={axisTick} minTickGap={18} />
-                <YAxis tickLine={false} axisLine={false} tick={axisTick} width={44} domain={percent ? [0, 100] : [0, "auto"]} tickFormatter={(value) => format(Math.round(Number(value) * 10) / 10).replace(/ games?$/, "").replace(/\.00$/, "")} />
+                <YAxis tickLine={false} axisLine={false} tick={axisTick} width={48} domain={domain} tickFormatter={(value) => format(Math.round(Number(value) * 10) / 10).replace(/ games?$/, "").replace(/\.00$/, "")} />
                 <Tooltip
                   contentStyle={tooltipStyle}
                   separator=""
@@ -658,10 +760,10 @@ function GameThumb({ name, thumbnail }: { name: string; thumbnail?: string }) {
   );
 }
 
-function RoiGameCard({ game, roi, rank, thumbnail, win, editing, onEdit, onDelete }: { game: RoiGame; roi: number; rank: number; thumbnail?: string; win: boolean; editing: boolean; onEdit: () => void; onDelete: () => void }) {
+function GameScoreCard({ game, ps, roi, rank, thumbnail, win, editing, onEdit, onDelete }: { game: AnalyticsGame; ps: number; roi: number | null; rank: number; thumbnail?: string; win: boolean; editing: boolean; onEdit: () => void; onDelete: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const rating = roiRating(roi);
+  const rating = productionRating(ps);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -711,10 +813,12 @@ function RoiGameCard({ game, roi, rank, thumbnail, win, editing, onEdit, onDelet
       </div>
       <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 p-3">
         <p className="truncate text-sm font-semibold drop-shadow">{game.name}</p>
-        <div className="mt-2 flex items-center justify-between gap-3 text-xs font-semibold">
-          <span className="truncate text-slate-200/90">{trimNumber(game.pt)}d PT</span>
-          <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#3d3410]/90 px-2.5 py-1 text-[#ffd84d] ring-1 ring-[#ffd84d]/25 backdrop-blur" title={rating.label}>
-            ROI <span className="font-extrabold tabular-nums">{roi.toFixed(2)}</span>
+        <div className="mt-2 flex items-center justify-between gap-2 text-xs font-semibold">
+          <span className="truncate" style={{ color: roi === null ? "rgba(226,232,240,.9)" : roiColor(roi) }}>
+            {roi === null ? `${trimNumber(game.pt)}d PT` : `ROI ${formatRoi(roi)}`}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#3d3410]/90 px-2.5 py-1 text-[#ffd84d] ring-1 ring-[#ffd84d]/25 backdrop-blur" title={`Production Score · ${rating.label}`}>
+            PS <span className="font-extrabold tabular-nums">{ps.toFixed(2)}</span>
           </span>
         </div>
       </div>

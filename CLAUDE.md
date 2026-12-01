@@ -42,17 +42,18 @@ commit" in Railway (Cmd+K) or `railway up`. Env vars live in Railway → Variabl
   limits use outside Roblox; the owner reported Roblox's OK on 2026-11-01.
 
 ## Analytics page
-- `components/dashboard/analytics-view.tsx`, sidebar item under 72 Hours. ROI Calculator
-  (studio metric, not financial ROI): ROI = ARPDAU ÷ PT (days) × 100; ratings Low <10,
-  Moderate <25, Strong <50, Excellent <100, Exceptional 100+.
-- 6 panels (3 rows): Game Leaderboard (Games Overview-style cards, yellow ROI pill, WIN badge,
-  ⋮ edit/delete) | Game Analytics (ranked rows with bars, ROI/PT/WR switch);
-  Performance Over Time | Monthly Report (Overview-style area charts); ROI Calculator | Efficiency
-  Breakdown. Thumbnails/visits come from the dashboard game with the same name.
+- `components/dashboard/analytics-view.tsx`, sidebar item under 72 Hours. Two separate measures:
+  - Production Score (PS) = ARPDAU (Robux) ÷ PT (production time, days) × 100. Ratings Low <10,
+    Moderate <25, Strong <50, Excellent <100, Exceptional 100+. Leaderboard ranks by PS.
+  - ROI (return on investment) = (earned − invested) ÷ invested. Invested is typed per game (USD);
+    earned = `gameAllTimeRevenue()` of the dashboard game with the same name.
+- 6 panels (3 rows): Game Leaderboard (Games Overview-style cards, yellow PS pill, ROI, WIN badge,
+  ⋮ edit/delete) | Game Analytics (ranked rows, PS/PT/ROI/WR switch); Performance Over Time |
+  Monthly Report (Overview-style area charts); Add Game | Production Breakdown.
 - WR: win = 1M+ visits within 60 days of the release date (the record's date), checked against the
   daily visit snapshots (`gameops-dashboard-revenue-snapshots`), else current visits. Games still
   inside the 60 days are Pending and don't count. The Overview's Winstreak metric is separate.
-- Records saved in localStorage and `AppState` key `gameops-dashboard-roi-games`.
+- Records saved in localStorage and `AppState` key `gameops-dashboard-analytics-games`.
 
 ## Other additions
 - No login: the owner asked for the Basic-auth password (`middleware.ts`) to be removed on
