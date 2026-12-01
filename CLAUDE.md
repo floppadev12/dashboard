@@ -41,6 +41,14 @@ commit" in Railway (Cmd+K) or `railway up`. Env vars live in Railway → Variabl
 - Builder Sans is in `public/fonts`, with `@font-face` rules in `app/globals.css`. Its license
   limits use outside Roblox; the owner reported Roblox's OK on 2026-11-01.
 
+## Analytics page
+- `components/dashboard/analytics-view.tsx`, sidebar item under 72 Hours. ROI Calculator
+  (studio metric, not financial ROI): ROI = ARPDAU ÷ PT (days) × 100; ratings Low <10,
+  Moderate <25, Strong <50, Excellent <100, Exceptional 100+.
+- 2×2 layout: calculator/add-game panel, ROI/PT/WR chart, leaderboard (edit/delete),
+  efficiency breakdown. WR = share of games with ROI 25+ (Strong or better).
+- Records saved in localStorage and `AppState` key `gameops-dashboard-roi-games`.
+
 ## Other additions
 - No login: the owner asked for the Basic-auth password (`middleware.ts`) to be removed on
   2026-10-12. The site and its APIs (including `/api/state`) are open to anyone with the URL.

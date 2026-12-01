@@ -36,13 +36,15 @@ import { creatorRewardsStateKey, dayRewardsRobux, rewardRate as learnRewardRate,
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { HourlyRobuxView } from "@/components/dashboard/hourly-robux-view";
+import { AnalyticsView } from "@/components/dashboard/analytics-view";
 import { cn } from "@/lib/utils";
 
 const nav = [
   ["Overview", Shield],
   ["Games", Gamepad2],
   ["Revenue", CircleDollarSign],
-  ["72 Hours", Clock3]
+  ["72 Hours", Clock3],
+  ["Analytics", BarChart3]
 ] as const;
 const monthlyPages = [
   { key: "2026-05", label: "May 2026" },
@@ -1330,6 +1332,8 @@ export function Dashboard({ data }: { data: DashboardData }) {
             <RevenueView games={games} niches={niches} snapshots={revenueSnapshots} extras={extraEarnings} onAddExtra={addExtraEarning} onRemoveExtra={removeExtraEarning} />
           ) : activeView === "72 Hours" ? (
             <HourlyRobuxView games={games} />
+          ) : activeView === "Analytics" ? (
+            <AnalyticsView />
           ) : activeView.startsWith("month-") ? (
             <MonthlyReportView
               games={games}
