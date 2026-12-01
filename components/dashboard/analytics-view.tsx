@@ -1,7 +1,7 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Edit3, MoreVertical, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -12,24 +12,33 @@ import type { GameCard } from "@/lib/types";
  * Analytics page: the ROI Calculator and a record of games scored with it.
  * ROI score is a studio metric, not financial ROI: (ARPDAU ÷ PT in days) × 100.
  * Records are saved to localStorage and, when the database is set up, to AppState via /api/state.
+ *
+ * WR (win rate): a game is a win when it reaches 1,000,000 visits within 60 days of its release
+ * date (the record's date). Visits come from the dashboard game with the same name: its daily
+ * visit snapshots, or its current visits while the 60 days are still running.
  */
 
 export const roiGamesStorageKey = "gameops-dashboard-roi-games";
 
 const DEFAULT_ARPDAU = "0.4";
 const DEFAULT_PT = "7";
-/** A game counts as a "win" for WR (win rate) when its ROI is Strong or better. */
-const WIN_ROI = 25;
+export const WIN_VISITS = 1_000_000;
+export const WIN_DAYS = 60;
 
 export type RoiGame = {
   id: string;
   name: string;
   arpdau: number;
   pt: number;
-  /** Day the game was recorded (YYYY-MM-DD); orders the charts. */
+  /** Release day (YYYY-MM-DD). Starts the 60-day win window and orders the charts. */
   date: string;
   createdAt: number;
 };
+
+/** Daily visit snapshots kept by the dashboard: day (YYYY-MM-DD, UTC) → dashboard game id → visits. */
+export type VisitSnapshots = Record<string, Record<string, number>>;
+
+type WinStatus = "Win" | "Loss" | "Pending" | "No data";
 
 const ratings = [
   { from: 100, label: "Exceptional Efficiency", short: "Exceptional", color: "#73f28f" },
@@ -39,8 +48,18 @@ const ratings = [
   { from: -Infinity, label: "Low Efficiency", short: "Low", color: "#fb7185" }
 ] as const;
 
-type ChartMetric = "ROI" | "PT" | "WR";
-const chartMetrics: ChartMetric[] = ["ROI", "PT", "WR"];
+const statusColors: Record<WinStatus, string> = {
+  Win: "#73f28f",
+  Pending: "#f9d67a",
+  Loss: "#fb7185",
+  "No data": "#5b5a75"
+};
+
+type GameMetric = "ROI" | "PT" | "WR";
+type MonthMetric = "Games" | "ROI" | "PT" | "WR";
+const gameMetrics: GameMetric[] = ["ROI", "PT", "WR"];
+const monthMetrics: MonthMetric[] = ["Games", "ROI", "PT", "WR"];
+const metricColors: Record<MonthMetric, string> = { Games: "#8f3fff", ROI: "#73f28f", PT: "#4f8bff", WR: "#f9d67a" };
 const tooltipStyle = { background: "#101025", border: "1px solid rgba(255,255,255,.1)", borderRadius: 8 };
 const axisTick = { fill: "#85849c", fontSize: 12 };
 const inputClass = "h-10 w-full rounded-md border border-white/10 bg-white/[0.04] px-3 text-sm outline-none transition focus:border-purple-400";
@@ -58,14 +77,33 @@ function todayKey() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
+function addDays(day: string, days: number) {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 function shortDate(day: string) {
   const [year, month, date] = day.split("-").map(Number);
   if (!year || !month || !date) return day;
   return new Date(year, month - 1, date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+function monthLabel(key: string, long = false) {
+  const [year, month] = key.split("-").map(Number);
+  return new Date(year, month - 1, 1).toLocaleDateString("en-US", long ? { month: "long", year: "numeric" } : { month: "short" }) + (long ? "" : ` '${String(year).slice(2)}`);
+}
+
 function trimNumber(value: number) {
   return String(Number(value.toFixed(4)));
+}
+
+function formatVisits(value: number) {
+  return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Math.max(0, value));
+}
+
+function nameKey(name: string) {
+  return name.trim().toLowerCase();
 }
 
 function normalizeRoiGames(value: unknown): RoiGame[] {
@@ -100,14 +138,37 @@ function saveRoiGames(games: RoiGame[]) {
   }).catch(() => undefined);
 }
 
-export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCard[] }) {
+/**
+ * Win if the linked game had 1M+ visits on any snapshot day inside the 60-day window (or has 1M+
+ * now while the window is still open). Loss once the window has closed without that. With no
+ * snapshots inside the window, current visits decide once the window has closed.
+ */
+function winStatus(game: RoiGame, linked: GameCard | undefined, snapshots: VisitSnapshots, today: string): { status: WinStatus; visits: number } {
+  if (!linked) return { status: "No data", visits: 0 };
+  const deadline = addDays(game.date, WIN_DAYS);
+  const windowDays = Object.keys(snapshots).filter((day) => day >= game.date && day <= deadline && snapshots[day]?.[linked.id] !== undefined);
+  const bestInWindow = windowDays.reduce((max, day) => Math.max(max, Number(snapshots[day][linked.id]) || 0), 0);
+  if (bestInWindow >= WIN_VISITS) return { status: "Win", visits: Math.max(bestInWindow, linked.visits) };
+  if (today <= deadline) return { status: linked.visits >= WIN_VISITS ? "Win" : "Pending", visits: linked.visits };
+  if (windowDays.length > 0) return { status: "Loss", visits: linked.visits };
+  return { status: linked.visits >= WIN_VISITS ? "Win" : "Loss", visits: linked.visits };
+}
+
+function winRateOf(statuses: WinStatus[]) {
+  const decided = statuses.filter((status) => status === "Win" || status === "Loss");
+  return decided.length ? (decided.filter((status) => status === "Win").length / decided.length) * 100 : null;
+}
+
+export function AnalyticsView({ dashboardGames = [], visitSnapshots = {} }: { dashboardGames?: GameCard[]; visitSnapshots?: VisitSnapshots }) {
   const [games, setGames] = useState<RoiGame[]>([]);
   const [arpdau, setArpdau] = useState(DEFAULT_ARPDAU);
   const [pt, setPt] = useState(DEFAULT_PT);
   const [name, setName] = useState("");
   const [date, setDate] = useState(todayKey);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [metric, setMetric] = useState<ChartMetric>("ROI");
+  const [rowMetric, setRowMetric] = useState<GameMetric>("ROI");
+  const [trendMetric, setTrendMetric] = useState<GameMetric>("ROI");
+  const [monthMetric, setMonthMetric] = useState<MonthMetric>("Games");
 
   useEffect(() => {
     let cancelled = false;
@@ -147,44 +208,88 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
   const valid = Number.isFinite(score);
   const rating = valid ? roiRating(score) : null;
 
-  const ranked = useMemo(
-    () => games.map((game) => ({ ...game, roi: roiScore(game.arpdau, game.pt) })).sort((a, b) => b.roi - a.roi || a.createdAt - b.createdAt),
-    [games]
-  );
-  const chronological = useMemo(
-    () => [...ranked].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt),
-    [ranked]
-  );
+  const linkedGames = useMemo(() => {
+    const map = new Map<string, GameCard>();
+    dashboardGames.forEach((game) => map.set(nameKey(game.title), game));
+    return map;
+  }, [dashboardGames]);
 
-  const chartData = useMemo(() => {
-    let wins = 0;
-    return chronological.map((game, index) => {
-      if (game.roi >= WIN_ROI) wins += 1;
+  const ranked = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return games
+      .map((game) => {
+        const linked = linkedGames.get(nameKey(game.name));
+        return { ...game, roi: roiScore(game.arpdau, game.pt), thumbnail: linked?.thumbnail || undefined, ...winStatus(game, linked, visitSnapshots, today) };
+      })
+      .sort((a, b) => b.roi - a.roi || a.createdAt - b.createdAt);
+  }, [games, linkedGames, visitSnapshots]);
+  type Ranked = (typeof ranked)[number];
+
+  const chronological = useMemo(() => [...ranked].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt), [ranked]);
+
+  const trendData = useMemo(() => {
+    const seen: WinStatus[] = [];
+    return chronological.map((game) => {
+      seen.push(game.status);
+      const wr = winRateOf(seen);
+      return { label: shortDate(game.date), name: game.name, ROI: Number(game.roi.toFixed(2)), PT: game.pt, WR: wr === null ? null : Number(wr.toFixed(1)) };
+    });
+  }, [chronological]);
+
+  const monthData = useMemo(() => {
+    if (chronological.length === 0) return [];
+    const first = chronological[0].date.slice(0, 7);
+    const last = [chronological[chronological.length - 1].date.slice(0, 7), todayKey().slice(0, 7)].sort()[1];
+    const months: string[] = [];
+    let [year, month] = first.split("-").map(Number);
+    while (`${year}-${String(month).padStart(2, "0")}` <= last) {
+      months.push(`${year}-${String(month).padStart(2, "0")}`);
+      month += 1;
+      if (month > 12) { month = 1; year += 1; }
+    }
+    return months.slice(-12).map((key) => {
+      const inMonth = chronological.filter((game) => game.date.startsWith(key));
+      const wr = winRateOf(inMonth.map((game) => game.status));
       return {
-        label: game.name,
-        date: shortDate(game.date),
-        ROI: Number(game.roi.toFixed(2)),
-        PT: game.pt,
-        WR: Number(((wins / (index + 1)) * 100).toFixed(1)),
-        color: roiRating(game.roi).color
+        key,
+        label: monthLabel(key),
+        Games: inMonth.length,
+        ROI: inMonth.length ? Number((inMonth.reduce((sum, game) => sum + game.roi, 0) / inMonth.length).toFixed(2)) : 0,
+        PT: inMonth.length ? Number((inMonth.reduce((sum, game) => sum + game.pt, 0) / inMonth.length).toFixed(1)) : 0,
+        WR: wr === null ? null : Number(wr.toFixed(1))
       };
     });
   }, [chronological]);
 
-  const thumbnails = useMemo(() => {
-    const map = new Map<string, string>();
-    dashboardGames.forEach((game) => { if (game.thumbnail) map.set(game.title.trim().toLowerCase(), game.thumbnail); });
-    return map;
-  }, [dashboardGames]);
-
   const count = ranked.length;
   const averageRoi = count ? ranked.reduce((sum, game) => sum + game.roi, 0) / count : 0;
   const averagePt = count ? ranked.reduce((sum, game) => sum + game.pt, 0) / count : 0;
-  const winRate = count ? (ranked.filter((game) => game.roi >= WIN_ROI).length / count) * 100 : 0;
+  const winRate = winRateOf(ranked.map((game) => game.status));
+  const winRateLabel = winRate === null ? "—" : `${winRate.toFixed(0)}%`;
   const breakdown = [...ratings].reverse().map((item) => ({
     ...item,
     value: ranked.filter((game) => roiRating(game.roi).label === item.label).length
   }));
+
+  const rows = useMemo(() => {
+    const list = [...ranked];
+    if (rowMetric === "PT") list.sort((a, b) => a.pt - b.pt || b.roi - a.roi);
+    if (rowMetric === "WR") list.sort((a, b) => b.visits - a.visits || b.roi - a.roi);
+    return list;
+  }, [ranked, rowMetric]);
+  const maxRoi = Math.max(1, ...ranked.map((game) => game.roi));
+  const maxPt = Math.max(1, ...ranked.map((game) => game.pt));
+
+  function rowBar(game: Ranked) {
+    if (rowMetric === "ROI") return { width: game.roi / maxRoi, color: roiRating(game.roi).color, value: game.roi.toFixed(2), sub: roiRating(game.roi).short };
+    if (rowMetric === "PT") return { width: game.pt / maxPt, color: "#4f8bff", value: `${trimNumber(game.pt)}d`, sub: "production time" };
+    return {
+      width: Math.min(1, game.visits / WIN_VISITS),
+      color: statusColors[game.status],
+      value: game.status,
+      sub: game.status === "No data" ? "no dashboard game with this name" : `${formatVisits(game.visits)} / 1M visits`
+    };
+  }
 
   function resetInputs() {
     setArpdau(DEFAULT_ARPDAU);
@@ -229,8 +334,15 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
     if (editingId === game.id) resetInputs();
   }
 
-  const headerValue = metric === "ROI" ? averageRoi.toFixed(2) : metric === "PT" ? `${Number(averagePt.toFixed(1))}d` : `${winRate.toFixed(0)}%`;
-  const headerLabel = metric === "ROI" ? "avg ROI" : metric === "PT" ? "avg PT" : "win rate";
+  const summary = (metric: GameMetric) => metric === "ROI"
+    ? { value: count ? averageRoi.toFixed(2) : "—", label: "avg ROI" }
+    : metric === "PT"
+      ? { value: count ? `${Number(averagePt.toFixed(1))}d` : "—", label: "avg PT" }
+      : { value: winRateLabel, label: "win rate" };
+  const latestMonth = monthData[monthData.length - 1];
+  const monthValue = latestMonth
+    ? monthMetric === "Games" ? String(latestMonth.Games) : monthMetric === "ROI" ? latestMonth.ROI.toFixed(2) : monthMetric === "PT" ? `${latestMonth.PT}d` : latestMonth.WR === null ? "—" : `${latestMonth.WR}%`
+    : "—";
 
   return (
     <>
@@ -252,7 +364,8 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
                     game={game}
                     roi={game.roi}
                     rank={index + 1}
-                    thumbnail={thumbnails.get(game.name.trim().toLowerCase())}
+                    thumbnail={game.thumbnail}
+                    win={game.status === "Win"}
                     editing={editingId === game.id}
                     onEdit={() => startEdit(game)}
                     onDelete={() => remove(game)}
@@ -262,69 +375,72 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
             )}
           </CardContent>
         </Card>
-        <Card className="flex flex-col">
+
+        <Card>
           <CardHeader className="gap-3">
             <CardTitle>Game Analytics</CardTitle>
             <div className="flex items-center gap-3">
-              <div className="flex rounded-md bg-white/[0.04] p-0.5">
-                {chartMetrics.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setMetric(item)}
-                    className={cn("h-6 rounded px-3 text-xs font-semibold text-slate-400 transition hover:text-white", metric === item && "bg-[#24105c] text-white ring-1 ring-purple-500/40")}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-              <div className="text-right">
-                <div className="text-lg font-semibold leading-tight">{count ? headerValue : "—"}</div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-500">{headerLabel}</div>
-              </div>
+              <MetricSwitch options={gameMetrics} value={rowMetric} onChange={setRowMetric} />
+              <HeaderValue {...summary(rowMetric)} />
             </div>
           </CardHeader>
-          <CardContent className="flex-1">
+          <CardContent>
             {count === 0 ? (
-              <div className="grid h-full min-h-[300px] place-items-center text-sm text-slate-500">Add games to see ROI, PT and WR charts.</div>
+              <p className="grid min-h-[154px] place-items-center text-center text-sm text-slate-500">Add games to see ROI, PT and WR for each game.</p>
             ) : (
-              <div className="h-[340px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  {metric === "WR" ? (
-                    <AreaChart data={chartData} margin={{ left: 0, right: 6, top: 8, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="grad-roi-wr" x1="0" x2="0" y1="0" y2="1">
-                          <stop offset="0%" stopColor="#8f3fff" stopOpacity={0.55} />
-                          <stop offset="100%" stopColor="#8f3fff" stopOpacity={0.04} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid vertical horizontal={false} stroke="rgba(255,255,255,0.16)" strokeDasharray="3 5" />
-                      <XAxis dataKey="label" tickLine={false} axisLine={false} tick={axisTick} minTickGap={18} />
-                      <YAxis tickLine={false} axisLine={false} tick={axisTick} domain={[0, 100]} tickFormatter={(v) => `${v}%`} width={44} />
-                      <Tooltip contentStyle={tooltipStyle} labelFormatter={(label, payload) => `${label} · ${payload?.[0]?.payload?.date ?? ""}`} formatter={(value) => [`${value}%`, "Win rate"]} />
-                      <Area type="monotone" dataKey="WR" stroke="#8f3fff" strokeWidth={2.5} fill="url(#grad-roi-wr)" dot={false} activeDot={{ r: 5, fill: "#8f3fff" }} style={{ filter: "drop-shadow(0 0 6px rgba(143,63,255,.5))" }} />
-                    </AreaChart>
-                  ) : (
-                    <BarChart data={chartData} margin={{ left: 0, right: 6, top: 8, bottom: 0 }}>
-                      <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.12)" strokeDasharray="3 5" />
-                      <XAxis dataKey="label" tickLine={false} axisLine={false} tick={axisTick} minTickGap={8} interval="preserveStartEnd" />
-                      <YAxis tickLine={false} axisLine={false} tick={axisTick} width={44} tickFormatter={(v) => metric === "PT" ? `${v}d` : String(v)} />
-                      <Tooltip
-                        cursor={{ fill: "rgba(255,255,255,0.04)" }}
-                        contentStyle={tooltipStyle}
-                        labelFormatter={(label, payload) => `${label} · ${payload?.[0]?.payload?.date ?? ""}`}
-                        formatter={(value) => metric === "PT" ? [`${value} days`, "Production time"] : [Number(value).toFixed(2), "ROI score"]}
-                      />
-                      <Bar dataKey={metric} radius={[4, 4, 0, 0]} maxBarSize={44}>
-                        {chartData.map((entry) => <Cell key={entry.label + entry.date} fill={metric === "PT" ? "#4f8bff" : entry.color} />)}
-                      </Bar>
-                    </BarChart>
-                  )}
-                </ResponsiveContainer>
+              <div className="no-scrollbar max-h-[328px] space-y-2 overflow-y-auto">
+                {rows.map((game, index) => {
+                  const bar = rowBar(game);
+                  return (
+                    <div key={game.id} className="grid grid-cols-[22px_36px_1fr_auto] items-center gap-3 rounded-md bg-white/[0.035] p-2.5">
+                      <span className="text-center text-xs font-bold text-slate-400">{index + 1}</span>
+                      <GameThumb name={game.name} thumbnail={game.thumbnail} />
+                      <div className="min-w-0">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="truncate text-sm font-medium">{game.name}</p>
+                          <span className="shrink-0 truncate text-[11px] text-slate-500">{bar.sub}</span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
+                          <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${Math.max(2, bar.width * 100)}%`, background: bar.color, boxShadow: `0 0 8px ${bar.color}80` }} />
+                        </div>
+                      </div>
+                      <span className="w-[64px] text-right text-sm font-semibold tabular-nums" style={{ color: bar.color }}>{bar.value}</span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </CardContent>
         </Card>
+      </div>
+
+      <div className="mt-3 grid gap-3 xl:grid-cols-[1.05fr_.95fr]">
+        <AreaPanel
+          title="Performance Over Time"
+          controls={<MetricSwitch options={gameMetrics} value={trendMetric} onChange={setTrendMetric} />}
+          headerValue={<HeaderValue {...summary(trendMetric)} />}
+          empty={count === 0 ? "Add games to see how ROI, PT and WR change over time." : null}
+          data={trendData}
+          dataKey={trendMetric}
+          color={metricColors[trendMetric]}
+          id="trend"
+          format={(value) => trendMetric === "PT" ? `${value}d` : trendMetric === "WR" ? `${value}%` : Number(value).toFixed(2)}
+          tooltipLabel={(payload) => `${payload?.name ?? ""} · ${payload?.label ?? ""}`}
+          percent={trendMetric === "WR"}
+        />
+        <AreaPanel
+          title="Monthly Report"
+          controls={<MetricSwitch options={monthMetrics} value={monthMetric} onChange={setMonthMetric} />}
+          headerValue={<HeaderValue value={monthValue} label={latestMonth ? monthLabel(latestMonth.key, true) : "this month"} />}
+          empty={count === 0 ? "Add games to see a month-by-month report." : null}
+          data={monthData}
+          dataKey={monthMetric}
+          color={metricColors[monthMetric]}
+          id="month"
+          format={(value) => monthMetric === "PT" ? `${value}d` : monthMetric === "WR" ? `${value}%` : monthMetric === "ROI" ? Number(value).toFixed(2) : `${value} game${Number(value) === 1 ? "" : "s"}`}
+          tooltipLabel={(payload) => payload?.key ? monthLabel(String(payload.key), true) : ""}
+          percent={monthMetric === "WR"}
+        />
       </div>
 
       <div className="mt-3 grid gap-3 xl:grid-cols-[1.05fr_.95fr]">
@@ -370,7 +486,7 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
                 <datalist id="roi-dashboard-games">
                   {dashboardGames.map((game) => <option key={game.id} value={game.title} />)}
                 </datalist>
-                <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="Record date" className={inputClass} />
+                <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="Release date" title="Release date" className={inputClass} />
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button type="submit" disabled={!valid}>
@@ -396,7 +512,7 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
                 ["Games", String(count)],
                 ["Avg ROI", count ? averageRoi.toFixed(2) : "—"],
                 ["Avg PT", count ? `${Number(averagePt.toFixed(1))}d` : "—"],
-                ["WR", count ? `${winRate.toFixed(0)}%` : "—"]
+                ["WR", winRateLabel]
               ].map(([label, value]) => (
                 <div key={label} className="rounded-md bg-white/[0.035] p-3">
                   <div className="text-xs text-slate-400">{label}</div>
@@ -430,7 +546,9 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
                 ))}
               </div>
             </div>
-            <p className="mt-2 text-xs text-slate-500">WR = share of games with ROI {WIN_ROI}+ (Strong or better).</p>
+            <p className="mt-2 text-xs text-slate-500">
+              WR: a game wins when it reaches 1M visits within {WIN_DAYS} days of its release date. Visits come from the dashboard game with the same name; games still inside the {WIN_DAYS} days don&apos;t count yet.
+            </p>
           </CardContent>
         </Card>
       </div>
@@ -438,7 +556,109 @@ export function AnalyticsView({ dashboardGames = [] }: { dashboardGames?: GameCa
   );
 }
 
-function RoiGameCard({ game, roi, rank, thumbnail, editing, onEdit, onDelete }: { game: RoiGame; roi: number; rank: number; thumbnail?: string; editing: boolean; onEdit: () => void; onDelete: () => void }) {
+function MetricSwitch<T extends string>({ options, value, onChange }: { options: readonly T[]; value: T; onChange: (value: T) => void }) {
+  return (
+    <div className="flex rounded-md bg-white/[0.04] p-0.5">
+      {options.map((item) => (
+        <button
+          key={item}
+          type="button"
+          onClick={() => onChange(item)}
+          className={cn("h-6 rounded px-2.5 text-xs font-semibold text-slate-400 transition hover:text-white", value === item && "bg-[#24105c] text-white ring-1 ring-purple-500/40")}
+        >
+          {item}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function HeaderValue({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="text-right">
+      <div className="text-lg font-semibold leading-tight">{value}</div>
+      <div className="text-[10px] uppercase tracking-wider text-slate-500">{label}</div>
+    </div>
+  );
+}
+
+/** Same look as the Overview page's trend cards (Current Players / Revenue Over Time). */
+function AreaPanel({ title, controls, headerValue, empty, data, dataKey, color, id, format, tooltipLabel, percent }: {
+  title: string;
+  controls: ReactNode;
+  headerValue: ReactNode;
+  empty: string | null;
+  data: Array<Record<string, string | number | null>>;
+  dataKey: string;
+  color: string;
+  id: string;
+  format: (value: number) => string;
+  tooltipLabel: (payload: Record<string, unknown> | undefined) => string;
+  percent: boolean;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex-wrap gap-3">
+        <CardTitle>{title}</CardTitle>
+        <div className="flex items-center gap-3">
+          {controls}
+          {headerValue}
+        </div>
+      </CardHeader>
+      <CardContent>
+        {empty ? (
+          <div className="grid h-[200px] place-items-center text-sm text-slate-500">{empty}</div>
+        ) : (
+          <div className="h-[200px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={data} margin={{ left: 0, right: 6, top: 8, bottom: 0 }}>
+                <defs>
+                  <linearGradient id={`grad-analytics-${id}`} x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0%" stopColor={color} stopOpacity={0.55} />
+                    <stop offset="100%" stopColor={color} stopOpacity={0.04} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid vertical horizontal={false} stroke="rgba(255,255,255,0.16)" strokeDasharray="3 5" />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tick={axisTick} minTickGap={18} />
+                <YAxis tickLine={false} axisLine={false} tick={axisTick} width={44} domain={percent ? [0, 100] : [0, "auto"]} tickFormatter={(value) => format(Math.round(Number(value) * 10) / 10).replace(/ games?$/, "").replace(/\.00$/, "")} />
+                <Tooltip
+                  contentStyle={tooltipStyle}
+                  separator=""
+                  labelFormatter={(_, payload) => tooltipLabel(payload?.[0]?.payload as Record<string, unknown> | undefined)}
+                  formatter={(value) => [value === null || value === undefined ? "—" : format(Number(value)), ""]}
+                />
+                <Area
+                  key={`${id}-${dataKey}`}
+                  style={{ filter: `drop-shadow(0 0 6px ${color}80)` }}
+                  type="monotone"
+                  dataKey={dataKey}
+                  stroke={color}
+                  strokeWidth={2.5}
+                  fill={`url(#grad-analytics-${id})`}
+                  connectNulls
+                  dot={data.length < 3 ? { r: 3, fill: color } : false}
+                  activeDot={{ r: 5, fill: color }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function GameThumb({ name, thumbnail }: { name: string; thumbnail?: string }) {
+  return thumbnail ? (
+    <img src={thumbnail} alt="" className="h-9 w-9 rounded-md object-cover ring-1 ring-white/10" />
+  ) : (
+    <span className="grid h-9 w-9 place-items-center rounded-md bg-[linear-gradient(135deg,#24105c,#0b0a1d)] text-[11px] font-bold text-white/50 ring-1 ring-white/10">
+      {name.slice(0, 2).toUpperCase()}
+    </span>
+  );
+}
+
+function RoiGameCard({ game, roi, rank, thumbnail, win, editing, onEdit, onDelete }: { game: RoiGame; roi: number; rank: number; thumbnail?: string; win: boolean; editing: boolean; onEdit: () => void; onDelete: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const rating = roiRating(roi);
@@ -470,7 +690,10 @@ function RoiGameCard({ game, roi, rank, thumbnail, editing, onEdit, onDelete }: 
         </div>
       )}
       <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,.04)_0%,rgba(0,0,0,.2)_42%,rgba(0,0,0,.86)_100%)]" />
-      <span className={cn("absolute left-2 top-2 z-10 rounded-md px-2 py-1 text-xs font-extrabold shadow-lg", rankStyle)}>#{rank}</span>
+      <div className="absolute left-2 top-2 z-10 flex gap-1.5">
+        <span className={cn("rounded-md px-2 py-1 text-xs font-extrabold shadow-lg", rankStyle)}>#{rank}</span>
+        {win ? <span className="rounded-md bg-emerald-400/90 px-2 py-1 text-xs font-extrabold text-emerald-950 shadow-lg">WIN</span> : null}
+      </div>
       <div ref={menuRef}>
         <button type="button" aria-label={`Options for ${game.name}`} onClick={() => setMenuOpen((open) => !open)} className="absolute right-2 top-2 z-20 grid h-8 w-8 place-items-center rounded-md bg-black/45 text-white backdrop-blur transition hover:bg-black/70">
           <MoreVertical className="h-4 w-4" />
