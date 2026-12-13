@@ -32,7 +32,7 @@ import {
   Zap
 } from "lucide-react";
 import type { ChartPoint, DashboardData, GameCard, Niche } from "@/lib/types";
-import { creatorRewardsStateKey, dayRewardsRobux, rewardRate as learnRewardRate, type RewardEntries } from "@/lib/creator-rewards";
+import { creatorRewardsStateKey, dayRewardsRobux, ROBUX_PER_HOUR, rewardRate as learnRewardRate, type RewardEntries } from "@/lib/creator-rewards";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { HourlyRobuxView } from "@/components/dashboard/hourly-robux-view";
@@ -329,6 +329,14 @@ function gameAllTimeRevenue(game: GameCard, snapshots: RevenueSnapshots) {
 // it to estimate the days that were not entered. Entered days are always shown exactly.
 let rewardEntriesStore: RewardEntries = {};
 let rewardGamesStore: GameCard[] = [];
+// Playtime hours per day per universe (from Roblox stats): Creator Rewards follow these, not sales.
+let rewardHoursStore: Record<string, Record<string, number>> = {};
+const rewardUniverseOf = (gameId: string) => {
+  const game = rewardGamesStore.find((current) => current.id === gameId);
+  return game?.universeId != null ? String(game.universeId) : "";
+};
+const rewardHoursOf = (gameId: string) => rewardHoursStore[rewardUniverseOf(gameId)];
+const rewardRateOf = (gameId: string) => ROBUX_PER_HOUR[rewardUniverseOf(gameId)];
 const rewardSalesOf = (gameId: string) => {
   const game = rewardGamesStore.find((current) => current.id === gameId);
   return game ? realSeries(game) : undefined;
@@ -341,7 +349,7 @@ function rewardRate(game: GameCard, day: string) {
 
 /** Creator Rewards in USD for one game and day: the entered amount, or an estimate. */
 function dayRewards(game: GameCard, day: string) {
-  const rewards = dayRewardsRobux(rewardEntriesStore, rewardSalesOf, rewardGamesStore.map((current) => current.id), game.id, day);
+  const rewards = dayRewardsRobux(rewardEntriesStore, rewardSalesOf, rewardGamesStore.map((current) => current.id), game.id, day, rewardHoursOf, rewardRateOf);
   return { usd: rewards.robux * ROBUX_TO_USD, estimated: rewards.estimated };
 }
 
@@ -696,6 +704,8 @@ export function Dashboard({ data }: { data: DashboardData }) {
   const [rewardEntries, setRewardEntries] = useState<RewardEntries>({});
   rewardEntriesStore = rewardEntries;
   rewardGamesStore = games;
+  const [engagementHours, setEngagementHours] = useState<Record<string, Record<string, number>>>({});
+  rewardHoursStore = engagementHours;
   const [editingNiche, setEditingNiche] = useState<Niche | null>(null);
   const [isNicheOpen, setIsNicheOpen] = useState(false);
   const [playerRange, setPlayerRange] = useState<PlayerRange>("3h");
@@ -749,9 +759,9 @@ export function Dashboard({ data }: { data: DashboardData }) {
   const playersOnline = totalCcu > 0 ? formatNumber(totalCcu) : data.metrics[0]?.value ?? "0";
   const totalVisitsLabel = totalVisits > 0 ? formatCompact(totalVisits) : "0";
   const totalGamesLabel = formatCompact(games.length);
-  const revenueData = useMemo(() => buildRevenueData(games, revenueSnapshots, revenueRange), [games, revenueSnapshots, revenueRange, realRevenue]);
+  const revenueData = useMemo(() => buildRevenueData(games, revenueSnapshots, revenueRange), [games, revenueSnapshots, revenueRange, realRevenue, rewardEntries, engagementHours]);
   const revenueTotal = revenueData.reduce((sum, point) => sum + point.revenue, 0);
-  const nicheMetricData = useMemo(() => buildNicheMetricData(niches, games, revenueSnapshots, nicheMetric, nicheRange), [niches, games, revenueSnapshots, nicheMetric, nicheRange, realRevenue, rewardEntries]);
+  const nicheMetricData = useMemo(() => buildNicheMetricData(niches, games, revenueSnapshots, nicheMetric, nicheRange), [niches, games, revenueSnapshots, nicheMetric, nicheRange, realRevenue, rewardEntries, engagementHours]);
   const nicheDonutData = nicheMetricData.some((niche) => niche.value > 0)
     ? nicheMetricData
     : [{ id: "empty", label: "No data", value: 100, icon: "", color: "#3b3b4a" }];
@@ -1120,6 +1130,27 @@ export function Dashboard({ data }: { data: DashboardData }) {
 
     void loadRealRevenue();
     const interval = window.setInterval(loadRealRevenue, 15 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [stateLoaded, universeIdsKey]);
+
+  useEffect(() => {
+    if (!stateLoaded || !universeIdsKey) return;
+    let cancelled = false;
+    const loadEngagement = async () => {
+      try {
+        const response = await fetch(`/api/engagement?universeIds=${universeIdsKey}`, { cache: "no-store" });
+        if (!response.ok) return;
+        const result = (await response.json()) as { configured?: boolean; hours?: Record<string, Record<string, number>> };
+        if (!cancelled && result.configured) setEngagementHours(result.hours ?? {});
+      } catch {
+        // keep the old estimate if stats can't be reached
+      }
+    };
+    void loadEngagement();
+    const interval = window.setInterval(loadEngagement, 15 * 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { revenueForGames } from "@/lib/roblox-analytics";
-import { creatorRewardsStateKey, dayRewardsRobux, type RewardEntries } from "@/lib/creator-rewards";
+import { engagementHours, revenueForGames } from "@/lib/roblox-analytics";
+import { creatorRewardsStateKey, dayRewardsRobux, ROBUX_PER_HOUR, type RewardEntries } from "@/lib/creator-rewards";
 
 const ROBUX_TO_USD = 0.0038;
 // Same window as the dashboard, so both share one cached answer from Roblox.
@@ -68,7 +68,11 @@ export async function revenueReportData(period: number, onlyUniverseIds?: string
   const games = onlyUniverseIds?.length ? allGames.filter((g) => onlyUniverseIds.includes(g.universeId)) : allGames;
   if (!games.length) return { status: "no-games" as const };
 
-  const [{ revenue, errors }, entries] = await Promise.all([revenueForGames(allGames.map((g) => g.universeId), HISTORY_DAYS), rewardEntries()]);
+  const [{ revenue, errors }, entries, hours] = await Promise.all([
+    revenueForGames(allGames.map((g) => g.universeId), HISTORY_DAYS),
+    rewardEntries(),
+    engagementHours(allGames.map((g) => g.universeId)),
+  ]);
   const latestDay = Object.values(revenue).reduce((latest, series) => Object.keys(series).reduce((max, day) => (day > max ? day : max), latest), "");
   if (!latestDay) return { status: "no-data" as const, error: Object.values(errors)[0] ?? null };
 
@@ -77,10 +81,12 @@ export async function revenueReportData(period: number, onlyUniverseIds?: string
   const gameIds = allGames.map((g) => g.id);
   const universeOf = new Map(allGames.map((g) => [g.id, g.universeId]));
   const salesOf = (gameId: string) => revenue[universeOf.get(gameId) ?? ""];
+  const hoursOf = (gameId: string) => hours[universeOf.get(gameId) ?? ""];
+  const rateOf = (gameId: string) => ROBUX_PER_HOUR[universeOf.get(gameId) ?? ""];
   const sum = (game: ReportGame, days: string[]) =>
     days.reduce(
       (total, day) => {
-        const rewards = dayRewardsRobux(entries, salesOf, gameIds, game.id, day);
+        const rewards = dayRewardsRobux(entries, salesOf, gameIds, game.id, day, hoursOf, rateOf);
         return {
           sales: total.sales + (revenue[game.universeId]?.[day] ?? 0),
           rewards: total.rewards + rewards.robux,

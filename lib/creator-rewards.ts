@@ -9,6 +9,17 @@ export type RewardEntries = Record<string, Record<string, number>>;
 export type SalesLookup = (gameId: string) => Record<string, number> | undefined;
 
 export const creatorRewardsStateKey = "gameops-dashboard-creator-rewards";
+
+/** Playtime hours per day for a game (daily active users × average minutes ÷ 60). */
+export type HoursLookup = (gameId: string) => Record<string, number> | undefined;
+/** Robux of Creator Rewards earned per playtime hour, measured by the owner (rewards follow engagement, not sales). */
+export type RateLookup = (gameId: string) => number | undefined;
+
+/** Measured on 2026-12-13 from the owner's Creator Hub totals ÷ playtime hours since Nov 14. Key = Roblox universe ID. */
+export const ROBUX_PER_HOUR: Record<string, number> = {
+  "10769625387": 0.27, // +1 Slash for Treasure
+  "10773331731": 0.39, // Superhero Battles
+};
 const SAMPLE_DAYS = 14;
 
 function dayNumber(key: string) {
@@ -39,9 +50,21 @@ export function rewardRate(entries: RewardEntries, salesOf: SalesLookup, gameIds
 }
 
 /** Creator Rewards in Robux for one game and day: the entered amount, or an estimate. */
-export function dayRewardsRobux(entries: RewardEntries, salesOf: SalesLookup, gameIds: string[], gameId: string, day: string) {
+export function dayRewardsRobux(
+  entries: RewardEntries,
+  salesOf: SalesLookup,
+  gameIds: string[],
+  gameId: string,
+  day: string,
+  hoursOf?: HoursLookup,
+  rateOf?: RateLookup,
+) {
   const entered = entries[gameId]?.[day];
   if (entered !== undefined) return { robux: entered, estimated: false };
+  // Best estimate: playtime hours × this game's measured Robux per hour.
+  const rate = rateOf?.(gameId);
+  const hours = hoursOf?.(gameId)?.[day];
+  if (rate !== undefined && hours !== undefined && hours > 0) return { robux: hours * rate, estimated: true };
   const sales = salesOf(gameId)?.[day] ?? 0;
   const learned = sales > 0 ? rewardRate(entries, salesOf, gameIds, gameId, day) : undefined;
   return { robux: learned ? sales * learned.rate : 0, estimated: true };

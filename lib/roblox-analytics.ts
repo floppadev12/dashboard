@@ -473,3 +473,24 @@ async function loadGameStats(universeId: string): Promise<GameStats> {
   gameStatsCache.set(universeId, { at: Date.now(), data });
   return data;
 }
+
+
+/** Playtime hours per day (DAU × average minutes ÷ 60) for each universe, from the cached game stats. Used to estimate Creator Rewards. */
+export async function engagementHours(universeIds: string[]): Promise<Record<string, Record<string, number>>> {
+  const out: Record<string, Record<string, number>> = {};
+  await Promise.all(
+    universeIds.map(async (id) => {
+      try {
+        const stats = await gameStats(id);
+        const users = stats.DailyActiveUsers ?? {};
+        const minutes = stats.AveragePlayTimeMinutesPerDAU ?? {};
+        const byDay: Record<string, number> = {};
+        for (const day of Object.keys(users)) if (minutes[day] !== undefined) byDay[day] = (users[day] * minutes[day]) / 60;
+        out[id] = byDay;
+      } catch {
+        // no stats for this game: it keeps the old estimate
+      }
+    }),
+  );
+  return out;
+}
