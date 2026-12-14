@@ -452,7 +452,8 @@ export async function gameStats(universeId: string): Promise<GameStats> {
 async function loadGameStats(universeId: string): Promise<GameStats> {
 
   const data: GameStats = {};
-  const load = async (metric: string, days: number) => {
+  // Roblox sometimes fails a single query, so each metric gets three tries.
+  const load = async (metric: string, days: number, attempt = 1): Promise<void> => {
     try {
       const values = await queryMetric(universeId, metric, { granularity: "OneDay", ...range(days) });
       const byDay: Record<string, number> = {};
@@ -464,13 +465,22 @@ async function loadGameStats(universeId: string): Promise<GameStats> {
       }
       data[metric] = byDay;
     } catch {
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+        return load(metric, days, attempt + 1);
+      }
       // A missing metric just leaves its tile empty.
     }
   };
   await Promise.all([...GAME_STAT_METRICS.map((metric) => load(metric, GAME_STAT_DAYS)), load("PeakConcurrentPlayers", 27)]);
 
   if (Object.keys(data).length === 0) throw new Error("Roblox returned no stats for this game.");
-  gameStatsCache.set(universeId, { at: Date.now(), data });
+  // Keep the last good values for a metric that failed this time.
+  const previous = gameStatsCache.get(universeId)?.data;
+  for (const [metric, byDay] of Object.entries(previous ?? {})) data[metric] ??= byDay;
+  // Creator Rewards need both playtime metrics: if one is still missing, refresh again on the next request.
+  const complete = data.DailyActiveUsers && data.AveragePlayTimeMinutesPerDAU;
+  gameStatsCache.set(universeId, { at: complete ? Date.now() : 0, data });
   return data;
 }
 
