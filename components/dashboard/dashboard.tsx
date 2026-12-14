@@ -265,6 +265,7 @@ function formatUsd(value: number) {
 // the visits × ARPDAU estimate everywhere on the dashboard.
 const ROBUX_TO_USD = 0.0038;
 const realRevenueCacheKey = "gameops-dashboard-real-revenue-cache";
+const engagementCacheKey = "gameops-dashboard-engagement-hours-cache";
 type RealRevenue = Record<string, Record<string, number>>;
 let realRevenueStore: RealRevenue = {};
 let realRevenueVersion = 0;
@@ -1139,20 +1140,47 @@ export function Dashboard({ data }: { data: DashboardData }) {
   useEffect(() => {
     if (!stateLoaded || !universeIdsKey) return;
     let cancelled = false;
+    let retry: number | undefined;
+    // Games with a measured Robux-per-hour rate: their Creator Rewards need playtime hours.
+    const ratedIds = universeIdsKey.split(",").filter((id) => ROBUX_PER_HOUR[id] !== undefined);
+    // Show the last saved hours straight away, so a slow or failed request never shows the old estimate.
+    let known: Record<string, Record<string, number>> = {};
+    try {
+      const cached = JSON.parse(window.localStorage.getItem(engagementCacheKey) ?? "null") as Record<string, Record<string, number>> | null;
+      if (cached) {
+        known = cached;
+        setEngagementHours(cached);
+      }
+    } catch {
+      // no usable cache
+    }
     const loadEngagement = async () => {
+      window.clearTimeout(retry);
       try {
         const response = await fetch(`/api/engagement?universeIds=${universeIdsKey}`, { cache: "no-store" });
-        if (!response.ok) return;
-        const result = (await response.json()) as { configured?: boolean; hours?: Record<string, Record<string, number>> };
-        if (!cancelled && result.configured) setEngagementHours(result.hours ?? {});
+        if (response.ok) {
+          const result = (await response.json()) as { configured?: boolean; hours?: Record<string, Record<string, number>> };
+          if (cancelled || !result.configured) return;
+          // Merge: a game missing from this answer keeps its last hours instead of losing them.
+          known = { ...known, ...result.hours };
+          setEngagementHours(known);
+          try {
+            window.localStorage.setItem(engagementCacheKey, JSON.stringify(known));
+          } catch {
+            // storage full or blocked
+          }
+        }
       } catch {
-        // keep the old estimate if stats can't be reached
+        // retried below
       }
+      // Until every rated game has hours, ask again soon instead of waiting 15 minutes.
+      if (!cancelled && ratedIds.some((id) => !known[id])) retry = window.setTimeout(loadEngagement, 30_000);
     };
     void loadEngagement();
     const interval = window.setInterval(loadEngagement, 15 * 60_000);
     return () => {
       cancelled = true;
+      window.clearTimeout(retry);
       window.clearInterval(interval);
     };
   }, [stateLoaded, universeIdsKey]);

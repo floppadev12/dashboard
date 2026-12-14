@@ -20,6 +20,8 @@ export const ROBUX_PER_HOUR: Record<string, number> = {
   "10769625387": 0.27, // +1 Slash for Treasure
   "10773331731": 0.39, // Superhero Battles
 };
+/** The rates above were measured from this UTC day on; earlier days keep the share-of-sales estimate. */
+export const PLAYTIME_RATE_FROM = "2026-11-14";
 const SAMPLE_DAYS = 14;
 
 function dayNumber(key: string) {
@@ -61,8 +63,8 @@ export function dayRewardsRobux(
 ) {
   const entered = entries[gameId]?.[day];
   if (entered !== undefined) return { robux: entered, estimated: false };
-  // Best estimate: playtime hours × this game's measured Robux per hour.
-  const rate = rateOf?.(gameId);
+  // Best estimate: playtime hours × this game's measured Robux per hour (only for days the rate was measured on).
+  const rate = day >= PLAYTIME_RATE_FROM ? rateOf?.(gameId) : undefined;
   const hours = hoursOf?.(gameId)?.[day];
   if (rate !== undefined && hours !== undefined && hours > 0) return { robux: hours * rate, estimated: true };
   const sales = salesOf(gameId)?.[day] ?? 0;

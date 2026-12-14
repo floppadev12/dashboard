@@ -66,6 +66,10 @@ commit" in Railway (Cmd+K) or `railway up`. Env vars live in Railway → Variabl
   `gameops-dashboard-creator-rewards` (game id → day → Robux; never commit them, the repo is
   public). `lib/creator-rewards.ts` learns rewards as a share of sales from the nearest 14
   entered days and estimates other days. Revenue everywhere = sales + Creator Rewards.
+  For games in `ROBUX_PER_HOUR`, days from `PLAYTIME_RATE_FROM` (2026-11-14) use playtime hours
+  (DAU × avg minutes ÷ 60, from `/api/engagement`) × rate instead; earlier days and other games
+  keep the share of sales. The dashboard keeps the last hours in localStorage and retries every
+  30 s until every rated game has hours.
 - `/api/discord`: `/revenue` slash command (Ed25519 signature check, only
   `DISCORD_ALLOWED_USER_IDS`, ephemeral replies, deferred via `after()`).
   Register with `npm run discord:register`.
