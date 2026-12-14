@@ -1,5 +1,6 @@
 // Real revenue from Roblox's official Open Cloud Analytics Query API (beta).
 // Docs: https://create.roblox.com/docs/cloud/guides/analytics
+import { ROBUX_PER_HOUR } from "@/lib/creator-rewards";
 import { prisma } from "@/lib/prisma";
 
 const API_BASE = "https://apis.roblox.com/analytics-query-api";
@@ -315,6 +316,7 @@ type SavedCaches = {
   revenue?: [string, { at: number; data: Record<string, number> }][];
   allTime?: [string, { at: number; data: AllTimeRevenue }][];
   hourly?: [string, { at: number; data: Series }][];
+  hours?: [string, { at: number; data: Record<string, number> }][];
 };
 let restoring: Promise<void> | null = null;
 
@@ -327,6 +329,7 @@ export function restoreSavedCaches() {
       saved.revenue?.forEach(([key, entry]) => { if (!cache.has(key)) cache.set(key, entry); });
       saved.allTime?.forEach(([key, entry]) => { if (!allTimeCache.has(key)) allTimeCache.set(key, entry); });
       saved.hourly?.forEach(([key, entry]) => { if (!hourlyCache.has(key)) hourlyCache.set(key, entry); });
+      saved.hours?.forEach(([key, entry]) => { if (!hoursCache.has(key)) hoursCache.set(key, entry); });
     } catch {
       // Start with empty caches.
     }
@@ -336,7 +339,7 @@ export function restoreSavedCaches() {
 
 export async function saveCachesCopy() {
   if (!process.env.DATABASE_URL) return;
-  const value = { revenue: [...cache], allTime: [...allTimeCache], hourly: [...hourlyCache] };
+  const value = { revenue: [...cache], allTime: [...allTimeCache], hourly: [...hourlyCache], hours: [...hoursCache] };
   try {
     await prisma.appState.upsert({
       where: { key: SERVER_CACHE_KEY },
@@ -452,8 +455,7 @@ export async function gameStats(universeId: string): Promise<GameStats> {
 async function loadGameStats(universeId: string): Promise<GameStats> {
 
   const data: GameStats = {};
-  // Roblox sometimes fails a single query, so each metric gets three tries.
-  const load = async (metric: string, days: number, attempt = 1): Promise<void> => {
+  const load = async (metric: string, days: number) => {
     try {
       const values = await queryMetric(universeId, metric, { granularity: "OneDay", ...range(days) });
       const byDay: Record<string, number> = {};
@@ -465,42 +467,64 @@ async function loadGameStats(universeId: string): Promise<GameStats> {
       }
       data[metric] = byDay;
     } catch {
-      if (attempt < 3) {
-        await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
-        return load(metric, days, attempt + 1);
-      }
       // A missing metric just leaves its tile empty.
     }
   };
   await Promise.all([...GAME_STAT_METRICS.map((metric) => load(metric, GAME_STAT_DAYS)), load("PeakConcurrentPlayers", 27)]);
 
   if (Object.keys(data).length === 0) throw new Error("Roblox returned no stats for this game.");
-  // Keep the last good values for a metric that failed this time.
-  const previous = gameStatsCache.get(universeId)?.data;
-  for (const [metric, byDay] of Object.entries(previous ?? {})) data[metric] ??= byDay;
-  // Creator Rewards need both playtime metrics: if one is still missing, refresh again on the next request.
-  const complete = data.DailyActiveUsers && data.AveragePlayTimeMinutesPerDAU;
-  gameStatsCache.set(universeId, { at: complete ? Date.now() : 0, data });
+  gameStatsCache.set(universeId, { at: Date.now(), data });
   return data;
 }
 
 
-/** Playtime hours per day (DAU × average minutes ÷ 60) for each universe, from the cached game stats. Used to estimate Creator Rewards. */
-export async function engagementHours(universeIds: string[]): Promise<Record<string, Record<string, number>>> {
-  const out: Record<string, Record<string, number>> = {};
-  await Promise.all(
-    universeIds.map(async (id) => {
-      try {
-        const stats = await gameStats(id);
-        const users = stats.DailyActiveUsers ?? {};
-        const minutes = stats.AveragePlayTimeMinutesPerDAU ?? {};
-        const byDay: Record<string, number> = {};
-        for (const day of Object.keys(users)) if (minutes[day] !== undefined) byDay[day] = (users[day] * minutes[day]) / 60;
-        out[id] = byDay;
-      } catch {
-        // no stats for this game: it keeps the old estimate
+// ---- Playtime hours, for the Creator Rewards estimate --------------------------
+// Kept apart from the game page stats: only two small queries per game, only for games with a
+// measured rate, saved with the other caches, and never replaced by an empty answer. So a
+// restart or a "too many requests" answer from Roblox can't switch back to the old estimate.
+const HOURS_CACHE_MS = 60 * 60_000;
+const hoursCache = new Map<string, { at: number; data: Record<string, number> }>();
+
+async function loadHours(universeId: string) {
+  const byDay = async (metric: string) => {
+    const values = await queryMetric(universeId, metric, { granularity: "OneDay", ...range(60) });
+    const out: Record<string, number> = {};
+    for (const series of values) {
+      for (const point of series.dataPoints ?? []) {
+        const day = String(point.time ?? "").slice(0, 10);
+        if (day) out[day] = Number(point.value ?? 0);
       }
-    }),
-  );
+    }
+    return out;
+  };
+  const users = await byDay("DailyActiveUsers");
+  const minutes = await byDay("AveragePlayTimeMinutesPerDAU");
+  const data = { ...hoursCache.get(universeId)?.data };
+  for (const day of Object.keys(users)) if (minutes[day] !== undefined) data[day] = (users[day] * minutes[day]) / 60;
+  if (Object.keys(data).length === 0) return data;
+  hoursCache.set(universeId, { at: Date.now(), data });
+  await saveCachesCopy();
+  return data;
+}
+
+/** Playtime hours per day (DAU × average minutes ÷ 60) for each universe that has a measured rate. */
+export async function engagementHours(universeIds: string[]): Promise<Record<string, Record<string, number>>> {
+  await restoreSavedCaches();
+  const out: Record<string, Record<string, number>> = {};
+  // One game at a time, so Roblox does not answer "too many requests".
+  for (const id of universeIds) {
+    if (ROBUX_PER_HOUR[id] === undefined) continue;
+    const hit = hoursCache.get(id);
+    if (hit) {
+      out[id] = hit.data;
+      if (Date.now() - hit.at >= HOURS_CACHE_MS) refreshInBackground(`hours:${id}`, () => loadHours(id));
+      continue;
+    }
+    try {
+      out[id] = await shared(`hours:${id}`, () => loadHours(id));
+    } catch {
+      // Nothing saved yet and Roblox failed: this game keeps the old estimate until it answers.
+    }
+  }
   return out;
 }
