@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { allTimeForGames, concurrentPlayers, hourlyRobuxSpent, isRobloxConfigured, restoreSavedCaches, revenueForGames, saveCachesCopy } from "@/lib/roblox-analytics";
+import { allTimeForGames, concurrentPlayers, engagementHours, hourlyRobuxSpent, isRobloxConfigured, restoreSavedCaches, revenueForGames, saveCachesCopy } from "@/lib/roblox-analytics";
 
 // Keeps the Roblox numbers loaded on the server, so opening the dashboard never has to
 // wait for Roblox. Uses the same requests the dashboard makes, so they share one cache.
@@ -28,6 +28,8 @@ async function warm() {
   if (ids.length === 0) return;
   // One game at a time, so Roblox does not answer "too many requests".
   for (const id of ids) {
+    // Playtime drives the Creator Rewards estimate, so it has to be loaded before anyone opens the site.
+    await engagementHours([id]);
     await revenueForGames([id], 400);
     await allTimeForGames([id]);
   }
