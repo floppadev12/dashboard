@@ -65,7 +65,14 @@ export function dayRewardsRobux(
   if (entered !== undefined) return { robux: entered, estimated: false };
   // Best estimate: playtime hours × this game's measured Robux per hour (only for days the rate was measured on).
   const rate = day >= PLAYTIME_RATE_FROM ? rateOf?.(gameId) : undefined;
-  const hours = hoursOf?.(gameId)?.[day];
+  const byDay = hoursOf?.(gameId);
+  // Roblox can report a day's sales before its playtime reaches us: use the last known playtime
+  // (up to a week old) instead of jumping back to the old share-of-sales guess.
+  const known = Object.keys(byDay ?? {})
+    .filter((key) => key <= day && dayNumber(day) - dayNumber(key) <= 7 && (byDay?.[key] ?? 0) > 0)
+    .sort()
+    .pop();
+  const hours = known ? byDay?.[known] : undefined;
   if (rate !== undefined && hours !== undefined && hours > 0) return { robux: hours * rate, estimated: true };
   const sales = salesOf(gameId)?.[day] ?? 0;
   const learned = sales > 0 ? rewardRate(entries, salesOf, gameIds, gameId, day) : undefined;

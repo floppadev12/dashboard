@@ -482,7 +482,7 @@ async function loadGameStats(universeId: string): Promise<GameStats> {
 // Kept apart from the game page stats: only two small queries per game, only for games with a
 // measured rate, saved with the other caches, and never replaced by an empty answer. So a
 // restart or a "too many requests" answer from Roblox can't switch back to the old estimate.
-const HOURS_CACHE_MS = 60 * 60_000;
+const HOURS_CACHE_MS = 10 * 60_000;
 const hoursCache = new Map<string, { at: number; data: Record<string, number> }>();
 
 async function loadHours(universeId: string) {
